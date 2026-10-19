@@ -49,8 +49,9 @@ import { WEAPONS } from '../weapons/WeaponData';
 import { roomManager, type RoomState, type NetworkPlayer } from '../networking/RoomManager';
 import { MAP_MANIFEST, type TacticalMapDefinition } from '../maps/MapManifest';
 import { MapBVH } from '../maps/MapBVH';
-import { SpatialGrid } from '../maps/SpatialGrid';
+import { SpatialGrid, type AABBCollider } from '../maps/SpatialGrid';
 import { extractTightSubColliders } from '../maps/MapLoader';
+import { buildProceduralCityMap } from '../maps/ProceduralCityMap';
 
 export default function Game() {
   const [webglError, setWebglError] = useState(false);
@@ -92,7 +93,11 @@ export default function Game() {
   const plantBarRef = useRef<HTMLDivElement>(null);
   const actionPromptRef = useRef<HTMLDivElement>(null);
   const hpRef = useRef<HTMLSpanElement>(null);
+  const hpBarRef = useRef<HTMLDivElement>(null);
   const armorRef = useRef<HTMLSpanElement>(null);
+  const armorBarRef = useRef<HTMLDivElement>(null);
+  const ctDotsRef = useRef<HTMLDivElement>(null);
+  const tDotsRef = useRef<HTMLDivElement>(null);
   const moneyRef = useRef<HTMLSpanElement>(null);
   const weaponNameRef = useRef<HTMLDivElement>(null);
   const ammoRef = useRef<HTMLDivElement>(null);
@@ -150,7 +155,13 @@ export default function Game() {
     });
   }, []);
 
-  const activeMapId = 'city';
+  const [activeMapId, setActiveMapId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search).get('map');
+      if (p) return p;
+    }
+    return 'custom_city';
+  });
 
   useEffect(() => {
     if (loadMapRef.current) {
@@ -167,7 +178,9 @@ export default function Game() {
       tAlive: tAliveRef.current!, ctScore: ctScoreRef.current!, tScore: tScoreRef.current!,
       bombIcon: bombIconRef.current!, defuse: defuseRef.current!, defuseBar: defuseBarRef.current!,
       plant: plantRef.current!, plantBar: plantBarRef.current!,
-      actionPrompt: actionPromptRef.current!, hp: hpRef.current!, armor: armorRef.current!,
+      actionPrompt: actionPromptRef.current!, hp: hpRef.current!, hpBar: hpBarRef.current!,
+      armor: armorRef.current!, armorBar: armorBarRef.current!,
+      ctDots: ctDotsRef.current!, tDots: tDotsRef.current!,
       money: moneyRef.current!, weaponName: weaponNameRef.current!, ammo: ammoRef.current!,
       ammoPrimary: ammoPrimaryRef.current!, ammoReserve: ammoReserveRef.current!,
       buy: buyRef.current!, buyGrid: buyGridRef.current!, roundEnd: roundEndRef.current!,
@@ -266,7 +279,7 @@ export default function Game() {
     scene.add(ambient);
     const sun = new THREE.DirectionalLight(0xffddb2, 2.35);
     sun.position.set(54, 58, 16); sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
     sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
     sun.shadow.camera.near = 1; sun.shadow.camera.far = 180;
@@ -315,6 +328,13 @@ export default function Game() {
     let activeViewMuzzle: THREE.Object3D | null = null;
     let activeViewWeaponId = '';
     let activeViewTeam: Team = 'CT';
+
+    // Pre-allocated pooled lights to eliminate runtime GC and shader recompilation lag on gunshots
+    const viewMuzzleLight = new THREE.PointLight(0xffd7a4, 0, 6.0, 2);
+    viewModel.add(viewMuzzleLight);
+
+    const worldMuzzleLight = new THREE.PointLight(0xffaa44, 0, 8.5);
+    scene.add(worldMuzzleLight);
 
     const remotePlayers = new Map<string, { obj: THREE.Group, visualGroup: THREE.Group, body: THREE.Mesh, head: THREE.Object3D, weaponMount: THREE.Group, targetPos: THREE.Vector3, targetYaw: number, targetPitch: number, team: string, name: string, hp: number, weapon: string, mixer: THREE.AnimationMixer | null, actions: { idle: any, walk?: any, run: any }, currentAction: any }>();
 
@@ -494,6 +514,37 @@ export default function Game() {
 
     let cityGroup: THREE.Group | null = null;
 
+    const NAV_STEP = 1.8, NAV_MIN = -66, NAV_MAX = 66;
+    const NAV_W = Math.floor((NAV_MAX - NAV_MIN) / NAV_STEP) + 1;
+    const NAV_H = NAV_W;
+
+    function blocksActor(c: { min: THREE.Vector3; max: THREE.Vector3 }) {
+      const h = c.max.y - c.min.y;
+      return c.max.y > 0.35 && h > 0.35;
+    }
+
+    function blockedAt(x: number, z: number, r = 0.42) {
+      const nearby = spatialGrid.getCollidersInRadius(x, z, r + 0.5);
+      const mnX = x - r, mxX = x + r, mnZ = z - r, mxZ = z + r;
+      for (let i = 0; i < nearby.length; i++) {
+        const c = nearby[i];
+        if (!blocksActor(c)) continue;
+        if (mnX < c.max.x && mxX > c.min.x && mnZ < c.max.z && mxZ > c.min.z) return true;
+      }
+      return false;
+    }
+
+    function lineClear2D(a: THREE.Vector3, b: THREE.Vector3, r = 0.42) {
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const dist = Math.hypot(dx, dz);
+      const steps = Math.max(1, Math.ceil(dist / (NAV_STEP * 0.45)));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        if (blockedAt(a.x + dx * t, a.z + dz * t, r)) return false;
+      }
+      return true;
+    }
+
 
     function siteMarker(label:string,x:number,z:number,col:string) {
       const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d')!;
@@ -570,6 +621,20 @@ export default function Game() {
           const sizeZ = box.max.z - box.min.z;
           minimapWalls.push({ x: (box.min.x + box.max.x) / 2, z: (box.min.z + box.max.z) / 2, w: sizeX, d: sizeZ });
         }
+      }
+
+      // Ensure solid perimeter boundary walls so players and bots cannot fall out of bounds
+      const B_EXT = 58;
+      const B_H = 15;
+      const perimeterBoxes: AABBCollider[] = [
+        { min: new THREE.Vector3(-B_EXT, 0, B_EXT - 1), max: new THREE.Vector3(B_EXT, B_H, B_EXT + 1) },
+        { min: new THREE.Vector3(-B_EXT, 0, -B_EXT - 1), max: new THREE.Vector3(B_EXT, B_H, -B_EXT + 1) },
+        { min: new THREE.Vector3(B_EXT - 1, 0, -B_EXT), max: new THREE.Vector3(B_EXT + 1, B_H, B_EXT) },
+        { min: new THREE.Vector3(-B_EXT - 1, 0, -B_EXT), max: new THREE.Vector3(-B_EXT + 1, B_H, B_EXT) },
+      ];
+      for (const box of perimeterBoxes) {
+        colliders.push(box);
+        spatialGrid.insert(box);
       }
 
       const isDebugColliders = typeof window !== 'undefined' && window.location.search.includes('debugColliders=1');
@@ -750,6 +815,121 @@ export default function Game() {
       if (siteADef) A_SITE.set(siteADef.position[0], siteADef.position[1], siteADef.position[2]);
       const siteBDef = mapDef.bombSites.find(s => s.id === 'B');
       if (siteBDef) B_SITE.set(siteBDef.position[0], siteBDef.position[1], siteBDef.position[2]);
+
+      if (mapDef.id === 'custom_city') {
+        setLoadingStatus('BUILDING CUSTOM CITY');
+        setLoadingProgress(40);
+        const procData = buildProceduralCityMap();
+        cityGroup = procData.mapGroup;
+        scene.add(cityGroup);
+
+        for (const c of procData.colliders) {
+          colliders.push(c);
+          spatialGrid.insert(c);
+        }
+        for (const w of procData.minimapWalls) {
+          minimapWalls.push(w);
+        }
+        mapBVH.dispose();
+        mapBVH.buildFromScene(cityGroup);
+
+        CT_SPAWN_POS.copy(procData.ctSpawn);
+        T_SPAWN_POS.copy(procData.tSpawn);
+        A_SITE.copy(procData.siteA);
+        B_SITE.copy(procData.siteB);
+
+        const isDebugColliders = typeof window !== 'undefined' && window.location.search.includes('debugColliders=1');
+        if (isDebugColliders) {
+          debugCollidersGroup = new THREE.Group();
+          debugCollidersGroup.name = 'DebugCollidersGroup';
+          for (const c of colliders) {
+            const boxGeo = new THREE.BoxGeometry(c.max.x - c.min.x, c.max.y - c.min.y, c.max.z - c.min.z);
+            const boxMat = new THREE.MeshBasicMaterial({ color: 0x00ff88, wireframe: true });
+            const boxMesh = new THREE.Mesh(boxGeo, boxMat);
+            boxMesh.position.set((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2, (c.min.z + c.max.z) / 2);
+            debugCollidersGroup.add(boxMesh);
+          }
+          scene.add(debugCollidersGroup);
+        }
+
+        // Place site markers
+        siteMarker('A', A_SITE.x, A_SITE.z, '#dc8a66');
+        siteMarker('B', B_SITE.x, B_SITE.z, '#dc8a66');
+
+        setLoadingStatus('READY');
+        setLoadingProgress(100);
+        try {
+          (player as any).pos.set(CT_SPAWN_POS.x, CT_SPAWN_POS.y + EYE, CT_SPAWN_POS.z);
+        } catch (e) {}
+
+        try {
+          (window as any).__MAP_DEBUG__ = {
+            ctSpawn: CT_SPAWN_POS.clone(),
+            tSpawn: T_SPAWN_POS.clone(),
+            aSite: A_SITE.clone(),
+            bSite: B_SITE.clone(),
+            collidersCount: colliders.length,
+            colliders: colliders.map(c => ({ min: { x: c.min.x, y: c.min.y, z: c.min.z }, max: { x: c.max.x, y: c.max.y, z: c.max.z } })),
+          };
+          (window as any).__BLOCKED_AT__ = (x: number, z: number, r = 0.42) => {
+            const mnX = x - r, mxX = x + r, mnZ = z - r, mxZ = z + r;
+            for (const c of colliders) {
+              const h = c.max.y - c.min.y;
+              if (c.max.y > 0.7 && h > 0.48) {
+                if (mnX < c.max.x && mxX > c.min.x && mnZ < c.max.z && mxZ > c.min.z) return true;
+              }
+            }
+            return false;
+          };
+        } catch (e) {}
+
+        // Generate Navigation Graph for pathfinding
+        try {
+          const nodes: NavNode[] = [];
+          const spacing = 3.5;
+          for (let x = -50; x <= 50; x += spacing) {
+            for (let z = -50; z <= 50; z += spacing) {
+              if (!blockedAt(x, z, 0.46)) {
+                const id = `n_${x.toFixed(1)}_${z.toFixed(1)}`;
+                const pos = { x, y: CT_SPAWN_POS.y, z };
+                nodes.push({
+                  id,
+                  position: pos,
+                  connections: [],
+                  coverScore: 0.5,
+                  siteProximity: {
+                    A: distanceVec3(pos, A_SITE),
+                    B: distanceVec3(pos, B_SITE),
+                  }
+                });
+              }
+            }
+          }
+          const maxConnectDist = spacing * 1.45;
+          for (let i = 0; i < nodes.length; i++) {
+            const nodeA = nodes[i];
+            for (let j = i + 1; j < nodes.length; j++) {
+              const nodeB = nodes[j];
+              const dist = distanceVec3(nodeA.position, nodeB.position);
+              if (dist <= maxConnectDist) {
+                const startVec = new THREE.Vector3(nodeA.position.x, nodeA.position.y, nodeA.position.z);
+                const endVec = new THREE.Vector3(nodeB.position.x, nodeB.position.y, nodeB.position.z);
+                if (lineClear2D(startVec, endVec, 0.42)) {
+                  nodeA.connections.push(nodeB.id);
+                  nodeB.connections.push(nodeA.id);
+                }
+              }
+            }
+          }
+          navGraph = buildNavGraph(nodes);
+          console.log(`[NAV] Generated NavGraph for custom city with ${nodes.length} nodes and ${navGraph.chokepoints.size} chokepoints.`);
+        } catch (err) {
+          console.warn("Failed to generate nav graph for custom city:", err);
+        }
+
+        setMapLoaded(true); mapLoadedRef.current = true;
+        return;
+      }
 
       const mapUrl = `${mapDef.assetRoot}${mapDef.id}.glb`;
       setLoadingStatus('DOWNLOADING MAP');
@@ -1071,10 +1251,20 @@ export default function Game() {
       const profile = createBotProfile(botDifficulty(), Math.random());
       const model = createBotModel(team, weaponId, gltfLoader);
       model.group.position.copy(pos); scene.add(model.group);
-      return {
+      const botObj: any = {
         id: 'bot-' + Math.random().toString(36).substr(2, 9),
-        obj:model.group, visualGroup: model.visualGroup, body:model.body, head:model.head, weaponMount:model.weaponMount,
-        mixer: (model as any).mixer as THREE.AnimationMixer | null,
+        obj: model.group,
+        visualGroup: model.visualGroup,
+        body: model.body,
+        head: model.head,
+        weaponMount: model.weaponMount,
+        modelInstance: model,
+        proceduralRig: model.proceduralRig,
+        mixer: model.mixer,
+        actions: model.actions,
+        currentAction: model.currentAction,
+        currentActionName: model.currentActionName,
+        spine: model.spine,
         team, name, role, hp:100, armor:plan.armor ? 100 : 0, helmet:plan.helmet,
         alive:true, weapon:weaponId, ammoMag:WEAPONS[weaponId].magSize, reloadT:0,
         kills:stats.kills, deaths:stats.deaths, money:stats.money,
@@ -1126,8 +1316,15 @@ export default function Game() {
         aimState: createAimState(),
         combatSnapshot: createCombatSnapshot('patrolling'),
         navState: createBotNavState(pos),
-        spine: (model as any).spine || null,
       };
+      model.onModelLoaded = (inst) => {
+        botObj.mixer = inst.mixer;
+        botObj.actions = inst.actions;
+        botObj.currentAction = inst.currentAction;
+        botObj.currentActionName = inst.currentActionName;
+        if (inst.spine) botObj.spine = inst.spine;
+      };
+      return botObj;
     }
 
     function clearBots(){
@@ -1225,18 +1422,46 @@ export default function Game() {
 
       console.log(`[MATCH] Spawning ${neededCT} CT and ${neededT} T bots. (Local Team: ${playerTeamRef.current})`);
 
-      const ctSpawns = [vec(16,4.65,30),vec(20.5,4.65,28),vec(24,4.65,30),vec(28,4.65,28),vec(14,4.65,30)];
-      const tSpawnsA = [vec(-35.3,4.65,-34.6),vec(-24,4.65,-30),vec(-16.5,4.65,-34),vec(-11.7,4.65,-31),vec(-12,4.65,-34)];
-      const tSpawnsB = [vec(-28,4.65,-30),vec(-16.5,4.65,-36),vec(-14,4.65,-34),vec(-8,4.65,-30),vec(-22,4.65,-30)];
-      const tSpawns = state.attackSite==='A'?tSpawnsA:tSpawnsB;
-      const tRoles=['LEAD_L','SUPPORT_L','MID','SUPPORT_R','LEAD_R'];
-      const ctRoles=['A_ANCHOR','MID','B_ANCHOR','FLOAT','ROTATE'];
+      // Dedicated formation spawn slots around team spawn points
+      const getTeamSpawnSlots = (basePos: THREE.Vector3, isCT: boolean): THREE.Vector3[] => {
+        const y = basePos.y;
+        if (isCT) {
+          return [
+            basePos.clone(),
+            new THREE.Vector3(basePos.x - 3.2, y, basePos.z - 2.5),
+            new THREE.Vector3(basePos.x + 3.2, y, basePos.z - 2.5),
+            new THREE.Vector3(basePos.x - 2.6, y, basePos.z + 2.2),
+            new THREE.Vector3(basePos.x + 2.6, y, basePos.z + 2.2),
+          ];
+        } else {
+          return [
+            basePos.clone(),
+            new THREE.Vector3(basePos.x + 3.0, y, basePos.z + 2.5),
+            new THREE.Vector3(basePos.x - 3.0, y, basePos.z + 2.5),
+            new THREE.Vector3(basePos.x + 2.5, y, basePos.z - 2.5),
+            new THREE.Vector3(basePos.x - 2.5, y, basePos.z - 2.5),
+          ];
+        }
+      };
+
+      const ctSpawnSlots = getTeamSpawnSlots(CT_SPAWN_POS, true);
+      const tSpawnSlots = getTeamSpawnSlots(T_SPAWN_POS, false);
+      const tRoles = ['LEAD_L','SUPPORT_L','MID','SUPPORT_R','LEAD_R'];
+      const ctRoles = ['A_ANCHOR','MID','B_ANCHOR','FLOAT','ROTATE'];
       
-      for(let i=0; i<neededCT; i++) {
-        bots.push(makeBot('CT', ctSpawns[i] || ctSpawns[0], `CT-Bot${i+1}`, ctRoles[i] || 'FLOAT'));
+      const pTeam = player.team || 'CT';
+      let ctSlot = pTeam === 'CT' ? 1 : 0;
+      for (let i = 0; i < neededCT; i++) {
+        const slotPos = ctSpawnSlots[ctSlot % ctSpawnSlots.length];
+        ctSlot++;
+        bots.push(makeBot('CT', slotPos, `CT-Bot${i+1}`, ctRoles[i] || 'FLOAT'));
       }
-      for(let i=0; i<neededT; i++) {
-        bots.push(makeBot('T', tSpawns[i] || tSpawns[0], `T-Bot${i+1}`, tRoles[i] || 'SUPPORT'));
+
+      let tSlot = pTeam === 'T' ? 1 : 0;
+      for (let i = 0; i < neededT; i++) {
+        const slotPos = tSpawnSlots[tSlot % tSpawnSlots.length];
+        tSlot++;
+        bots.push(makeBot('T', slotPos, `T-Bot${i+1}`, tRoles[i] || 'SUPPORT'));
       }
 
       const ts=bots.filter(b=>b.team==='T');
@@ -1251,7 +1476,11 @@ export default function Game() {
       const routes=state.attackSite==='A'?routesA:routesB;
       const ctAnchors=state.attackSite==='A'?ctAnchorsA:ctAnchorsB;
       ts.forEach((bot,i)=>{
-        bot.route=(routes[i]||routes[2]).map((p:THREE.Vector3)=>p.clone());
+        bot.route=(routes[i]||routes[2]).map((p:THREE.Vector3)=>{
+          const pt = p.clone();
+          pt.y = CT_SPAWN_POS.y;
+          return pt;
+        });
         bot.routeIndex=0;
         bot.anchor=(state.attackSite==='A'?A_SITE:B_SITE).clone();
         bot.rushDelay=rand(0,2.2);
@@ -1259,7 +1488,9 @@ export default function Game() {
       const cts=bots.filter(b=>b.team==='CT');
       cts.forEach((bot,i)=>{
         const anchor=ctAnchors[i]||ctAnchors[0];
-        bot.anchor.copy(anchor.pos); bot.holdYaw=anchor.yaw;
+        bot.anchor.copy(anchor.pos);
+        bot.anchor.y = CT_SPAWN_POS.y;
+        bot.holdYaw=anchor.yaw;
       });
     }
 
@@ -1335,17 +1566,21 @@ export default function Game() {
 
     function muzzleFlash(){
       dom.flash.style.opacity='0.14';clearScheduledTimeout(hitmarkT.fl);hitmarkT.fl=scheduleTimeout(()=>dom.flash.style.opacity='0',45);
-      if(activeViewMuzzle){ const l=new THREE.PointLight(0xffd7a4,2.5,6.0,2);l.position.copy(activeViewMuzzle.position);viewModel.add(l);scheduleTimeout(()=>viewModel.remove(l),38); }
+      if(activeViewMuzzle){
+        viewMuzzleLight.position.copy(activeViewMuzzle.position);
+        viewMuzzleLight.intensity = 2.4;
+        clearScheduledTimeout(hitmarkT.vml);
+        hitmarkT.vml = scheduleTimeout(() => { viewMuzzleLight.intensity = 0; }, 38);
+      }
     }
 
     function spawnMuzzleFlashLight(position: THREE.Vector3, direction: THREE.Vector3) {
       const flashPos = position.clone().addScaledVector(direction, 0.45);
-      const light = new THREE.PointLight(0xffaa44, 4.8, 8.5);
-      light.position.copy(flashPos);
-      scene.add(light);
-      scheduleTimeout(() => {
-        scene.remove(light);
-        light.dispose();
+      worldMuzzleLight.position.copy(flashPos);
+      worldMuzzleLight.intensity = 3.6;
+      clearScheduledTimeout(hitmarkT.wml);
+      hitmarkT.wml = scheduleTimeout(() => {
+        worldMuzzleLight.intensity = 0;
       }, 35);
     }
 
@@ -1416,52 +1651,68 @@ export default function Game() {
       return Math.max(1,dmg-absorbed*0.55);
     }
 
+    const _vBotEye = new THREE.Vector3();
+    const _vTargetEye = new THREE.Vector3();
+    const _vTargetChest = new THREE.Vector3();
+    const _vAimTarget = new THREE.Vector3();
+    const _vRayPoint = new THREE.Vector3();
+    const _vPlayerBase = new THREE.Vector3();
+    const _vCoverP = new THREE.Vector3();
+    const _vCoverEye = new THREE.Vector3();
+    const _vNextPos = new THREE.Vector3();
+    const _vSideDir = new THREE.Vector3();
+    const _vSharedChokepoints = new Map<number, string>();
+
     function shootRay(origin:THREE.Vector3,dir:THREE.Vector3,range:number,shooter:any){
       raycaster.set(origin,dir);raycaster.far=range;
       let best:any=null;
       const shooterTeam = shooter === 'player' ? player.team : shooter.team;
       
-      // Check hits on bots using AABB hitboxes
+      // 1. Check world wall raycast via BVH to strictly prevent bullets passing through walls
+      const bvhHit = mapBVH.raycast(origin, dir, range);
+      let maxDist = range;
+      if (bvhHit && bvhHit.dist <= range) {
+        maxDist = bvhHit.dist;
+        best = { dist: bvhHit.dist, isWall: true, point: bvhHit.point.clone(), normal: bvhHit.normal };
+      }
+
+      // 2. Check hits on bots using AABB hitboxes (only closer than wall!)
       for(const bot of bots){
         if(!bot.alive||bot===shooter||bot.team===shooterTeam)continue;
         const hitPart = findHitPart(origin, dir, bot.obj.position);
-        if (hitPart) {
-          const hitPoint = origin.clone().addScaledVector(dir, hitPart.distance);
-          const hit = { dist: hitPart.distance, bot, part: hitPart.part, point: hitPoint };
-          if (!best || hit.dist < best.dist) best = hit;
-        }
-      }
-      
-      // Check hits on local player
-      if(shooter!=='player'&&player.alive&&shooter.team!==player.team){
-        const feetY = player.pos.y - (player.height || (player.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT));
-        const playerBase = new THREE.Vector3(player.pos.x, feetY, player.pos.z);
-        const hitPart = findHitPart(origin, dir, playerBase);
-        if (hitPart) {
-          const hitPoint = origin.clone().addScaledVector(dir, hitPart.distance);
+        if (hitPart && hitPart.distance <= maxDist) {
           if (!best || hitPart.distance < best.dist) {
-            best = { dist: hitPart.distance, isPlayer: true, part: hitPart.part, point: hitPoint };
+            const hitPoint = _vRayPoint.copy(origin).addScaledVector(dir, hitPart.distance);
+            best = { dist: hitPart.distance, bot, part: hitPart.part, point: hitPoint.clone() };
           }
         }
       }
       
-      // Check hits on remote players
+      // 3. Check hits on local player (only closer than wall!)
+      if(shooter!=='player'&&player.alive&&shooterTeam!==player.team){
+        const feetY = player.pos.y - (player.height || (player.crouch ? CROUCH_HEIGHT : PLAYER_HEIGHT));
+        _vPlayerBase.set(player.pos.x, feetY, player.pos.z);
+        const hitPart = findHitPart(origin, dir, _vPlayerBase);
+        if (hitPart && hitPart.distance <= maxDist) {
+          if (!best || hitPart.distance < best.dist) {
+            const hitPoint = _vRayPoint.copy(origin).addScaledVector(dir, hitPart.distance);
+            best = { dist: hitPart.distance, isPlayer: true, part: hitPart.part, point: hitPoint.clone() };
+          }
+        }
+      }
+      
+      // 4. Check hits on remote players (only closer than wall!)
       for(const [id, remote] of remotePlayers.entries()) {
          if (remote.hp <= 0 || remote.team === shooterTeam) continue;
          const hitPart = findHitPart(origin, dir, remote.obj.position);
-         if (hitPart) {
-           const hitPoint = origin.clone().addScaledVector(dir, hitPart.distance);
-           const hit = { dist: hitPart.distance, remoteId: id, remote, part: hitPart.part, point: hitPoint };
-           if (!best || hit.dist < best.dist) best = hit;
+         if (hitPart && hitPart.distance <= maxDist) {
+           const hitPoint = _vRayPoint.copy(origin).addScaledVector(dir, hitPart.distance);
+           if (!best || hitPart.distance < best.dist) {
+             best = { dist: hitPart.distance, remoteId: id, remote, part: hitPart.part, point: hitPoint.clone() };
+           }
          }
       }
 
-      const bvhHit = mapBVH.raycast(origin, dir);
-      if (bvhHit) {
-        if (!best || bvhHit.dist < best.dist) {
-          best = { dist: bvhHit.dist, isWall: true, point: bvhHit.point };
-        }
-      }
       return best;
     }
 
@@ -1926,41 +2177,69 @@ export default function Game() {
       const isT=bot.team==='T';
       const targets=[
         ...(isT?bots.filter(b=>b.alive&&b.team==='CT'):[bots.filter(b=>b.alive&&b.team==='T')].flat()),
-        ...(player.alive&&player.team!==bot.team?[{isPlayer:true,pos:player.pos.clone(),obj:null}]:[] )
+        ...(player.alive&&player.team!==bot.team?[{isPlayer:true,pos:player.pos,obj:null}]:[] )
       ];
       let best:any=null,bd=999;
+      const myEye = _vBotEye.copy(bot.obj.position);
+      myEye.y += 1.45;
+
+      const botYaw = bot.obj.rotation.y;
+      const botFwdX = Math.sin(botYaw);
+      const botFwdZ = Math.cos(botYaw);
+
       for(const e of targets){
-        const epos=(e as any).isPlayer?(e as any).pos:(e as any).obj.position;
-        const myEye=bot.obj.position.clone();myEye.y+=1.45;
-        const thEye=epos.clone();thEye.y+=1.45;
-        if(!losClear(myEye,thEye))continue;
-        const d=bot.obj.position.distanceTo(epos);
-        if(d<bd){bd=d;best={ent:e,pos:epos.clone(),dist:d};}
+        const isP = Boolean((e as any).isPlayer);
+        // Player pos is already camera/eye level; bot position is ground/feet level
+        const targetEye = _vTargetEye;
+        const targetChest = _vTargetChest;
+        if (isP) {
+          targetEye.copy((e as any).pos);
+          targetChest.copy((e as any).pos);
+          targetChest.y -= 0.35;
+        } else {
+          targetEye.copy((e as any).obj.position);
+          targetEye.y += 1.45;
+          targetChest.copy((e as any).obj.position);
+          targetChest.y += 1.05;
+        }
+
+        const dx = targetEye.x - myEye.x;
+        const dz = targetEye.z - myEye.z;
+        const dSq = dx * dx + dz * dz;
+        // Fast distance culling (max 62m)
+        if (dSq > 3844) continue;
+
+        // Fast FOV culling: if enemy is behind bot and bot has not taken damage or heard sound recently
+        const d = Math.sqrt(dSq + (targetEye.y - myEye.y) * (targetEye.y - myEye.y));
+        if (d > 10 && (bot.damagedT ?? 99) > 1.8 && (bot.heardSoundAge ?? 99) > 1.5) {
+          const invD = 1 / Math.max(0.1, Math.sqrt(dSq));
+          const dot = (dx * invD) * botFwdX + (dz * invD) * botFwdZ;
+          if (dot < -0.25) continue;
+        }
+
+        // Fast check chest first; only check head if chest blocked and closer than 35m
+        const canSee = losClear(myEye, targetChest) || (d < 35 && losClear(myEye, targetEye));
+        if(!canSee) continue;
+
+        if(d < bd){
+          bd = d;
+          best = { ent: e, pos: targetEye.clone(), dist: d, isPlayer: isP };
+        }
       }
       if(best){
-        bot.lastSeenPos=best.pos.clone();bot.lastSeenT=0;
+        bot.lastSeenPos = best.pos.clone();
+        bot.lastSeenT = 0;
         const calloutRadius = 14 + (bot.coordination ?? 0.5) * 16;
-        bots.filter(b=>b.alive&&b.team===bot.team&&b!==bot&&b.obj.position.distanceTo(bot.obj.position)<calloutRadius).forEach(b=>{
-          if(!b.lastSeenPos||b.lastSeenT>0.6){b.lastSeenPos=best.pos.clone();b.lastSeenT=Math.min(b.lastSeenT,0.35);}
-        });
+        for (const b of bots) {
+          if (b.alive && b.team === bot.team && b !== bot && b.obj.position.distanceTo(bot.obj.position) < calloutRadius) {
+            if (!b.lastSeenPos || b.lastSeenT > 0.6) {
+              b.lastSeenPos = best.pos.clone();
+              b.lastSeenT = Math.min(b.lastSeenT, 0.35);
+            }
+          }
+        }
       }
       return best;
-    }
-
-    function blocksActor(c:{min:THREE.Vector3;max:THREE.Vector3}) {
-      const h = c.max.y - c.min.y;
-      return c.max.y > 0.35 && h > 0.35;
-    }
-
-    function blockedAt(x:number,z:number,r=0.42){
-      const nearby = spatialGrid.getCollidersInRadius(x, z, r + 0.5);
-      const mnX=x-r,mxX=x+r,mnZ=z-r,mxZ=z+r;
-      for(let i=0; i<nearby.length; i++){
-        const c = nearby[i];
-        if(!blocksActor(c))continue;
-        if(mnX<c.max.x&&mxX>c.min.x&&mnZ<c.max.z&&mxZ>c.min.z)return true;
-      }
-      return false;
     }
 
     function botCollides(pos:THREE.Vector3){
@@ -1971,25 +2250,40 @@ export default function Game() {
       tempV1.copy(target).sub(bot.obj.position);tempV1.y=0;
       const d=tempV1.length();if(d<0.28)return true;
       tempV1.normalize().multiplyScalar(speed);
-      const next=bot.obj.position.clone();
-      const ox=next.x;next.x+=tempV1.x*dt;if(botCollides(next))next.x=ox;
-      const oz=next.z;next.z+=tempV1.z*dt;if(botCollides(next))next.z=oz;
-      if(next.x===ox&&next.z===oz){
-        const side=vec(-tempV1.z,0,tempV1.x).normalize().multiplyScalar(speed*dt*0.62);
-        next.x=bot.obj.position.x+side.x;next.z=bot.obj.position.z+side.z;
-        if(botCollides(next)){next.x=bot.obj.position.x-side.x;next.z=bot.obj.position.z-side.z;}
-        if(botCollides(next)){next.copy(bot.obj.position);}
+      
+      const next = _vNextPos.copy(bot.obj.position);
+      const ox = next.x;
+      const oz = next.z;
+      
+      // Independent axis stepping with wall sliding
+      next.x += tempV1.x * dt;
+      if (botCollides(next)) next.x = ox;
+      
+      next.z += tempV1.z * dt;
+      if (botCollides(next)) next.z = oz;
+      
+      // If blocked in both directions, try lateral sliding along obstacle normal
+      if (next.x === ox && next.z === oz) {
+        const sideAmt = speed * dt * 0.75;
+        const side = _vSideDir.set(-tempV1.z, 0, tempV1.x).normalize().multiplyScalar(sideAmt);
+        next.x = ox + side.x;
+        next.z = oz + side.z;
+        if (botCollides(next)) {
+          next.x = ox - side.x;
+          next.z = oz - side.z;
+        }
+        if (botCollides(next)) {
+          next.set(ox, bot.obj.position.y, oz);
+        }
       }
+      
       next.x = Math.max(-60.0, Math.min(60.0, next.x));
       next.z = Math.max(-60.0, Math.min(60.0, next.z));
       bot.obj.position.copy(next);
-      bot.obj.rotation.y=Math.atan2(target.x-bot.obj.position.x,target.z-bot.obj.position.z);
+      bot.obj.rotation.y = Math.atan2(target.x - bot.obj.position.x, target.z - bot.obj.position.z);
       return false;
     }
 
-    const NAV_STEP = 1.8, NAV_MIN = -66, NAV_MAX = 66;
-    const NAV_W = Math.floor((NAV_MAX - NAV_MIN) / NAV_STEP) + 1;
-    const NAV_H = NAV_W;
     let navReady = false;
     const navWalkable = new Uint8Array(NAV_W * NAV_H);
 
@@ -2022,17 +2316,6 @@ export default function Game() {
         }
       }
       return cell;
-    }
-
-    function lineClear2D(a:THREE.Vector3,b:THREE.Vector3,r=0.42){
-      const dx=b.x-a.x,dz=b.z-a.z;
-      const dist=Math.hypot(dx,dz);
-      const steps=Math.max(1,Math.ceil(dist/(NAV_STEP*0.45)));
-      for(let i=1;i<=steps;i++){
-        const t=i/steps;
-        if(blockedAt(a.x+dx*t,a.z+dz*t,r))return false;
-      }
-      return true;
     }
 
     function smoothPath(points:THREE.Vector3[]){
@@ -2091,6 +2374,10 @@ export default function Game() {
     }
 
     function botMoveTo(bot:any,target:THREE.Vector3,dt:number,speed=3.2){
+      if (bot.counterStrafeT > 0) {
+        bot.counterStrafeT -= dt;
+        speed *= 0.12;
+      }
       const flatDist=Math.hypot(bot.obj.position.x-target.x,bot.obj.position.z-target.z);
       if(flatDist<0.36){
         bot.navState.currentPath = [];
@@ -2172,8 +2459,14 @@ export default function Game() {
       
       if (!isAimReady(bot.aimState, threshold)) return;
       
-      const eye=bot.obj.position.clone(); eye.y+=1.45;
-      const dist=eye.distanceTo(aimAt);
+      const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
+      
+      // Do not shoot through solid walls when engaging
+      if (bot.combatSnapshot.state === 'engaging' && !losClear(eye, aimAt)) {
+        return;
+      }
+
+      const dist = eye.distanceTo(aimAt);
       
       // Calculate spread using difficulty params
       const params = AIM_DIFFICULTY_PARAMS[bot.difficulty as AimDifficulty] || AIM_DIFFICULTY_PARAMS.medium;
@@ -2193,9 +2486,14 @@ export default function Game() {
       dir.x+=(Math.random()-.5)*spread;dir.y+=(Math.random()-.5)*spread;dir.z+=(Math.random()-.5)*spread;dir.normalize();
       spawnMuzzleFlashLight(eye, dir);
       
-      // Burst control: SMGs/rifles fire 3-5 round bursts
-      if(w.auto&&bot.shotCount%(3+Math.floor(params.burstAccuracy*3))===0) {
-        bot.burstRest=rand(0.08,0.22);
+      // Counter-strafing: Halt bot movement while bursting for tactical accuracy
+      bot.counterStrafeT = 0.24;
+      
+      // Burst control: SMGs/rifles fire 2-4 round bursts with recoil reset
+      const rpm = 60 / Math.max(0.001, w.cd);
+      const burstLen = w.auto ? (rpm > 700 ? 4 : 3) : 1;
+      if(w.auto && bot.shotCount % burstLen === 0) {
+        bot.burstRest = rand(0.12, 0.24);
       }
       
       const hit=shootRay(eye,dir,w.range,bot);
@@ -2245,40 +2543,58 @@ export default function Game() {
       bot.prevAiState=bot.aiState; bot.aiState=newState; bot.stateT=0;
     }
 
-    // CT peek positions: corners of common angles they watch
+    // CT peek positions: corners of common angles they watch (accurate ground height)
     const CT_PEEK_ANGLES: Record<string,THREE.Vector3[]> = {
-      A_ANCHOR:[vec(-36,0,-16),vec(-26,0,-18)],
-      B_ANCHOR:[vec(34,0,-24),vec(26,0,-26)],
-      MID:[vec(-4,0,-18),vec(4,0,-14),vec(12,0,-12)],
-      FLOAT:[vec(12,0,16),vec(22,0,8)],
+      A_ANCHOR:[vec(-36,4.65,-16),vec(-26,4.65,-18)],
+      B_ANCHOR:[vec(34,4.65,-24),vec(26,4.65,-26)],
+      MID:[vec(-4,4.65,-18),vec(4,4.65,-14),vec(12,4.65,-12)],
+      FLOAT:[vec(12,4.65,16),vec(22,4.65,8)],
     };
     // T rush waypoints after bomb plant
     function sitePostPlantPositions(site:string){
       return site==='A'
-        ?[vec(-38,0,-8),vec(-28,0,-16),vec(-22,0,-6)]
-        :[vec(38,0,-14),vec(30,0,-26),vec(20,0,-16)];
+        ?[vec(-38,4.65,-8),vec(-28,4.65,-16),vec(-22,4.65,-6)]
+        :[vec(38,4.65,-14),vec(30,4.65,-26),vec(20,4.65,-16)];
     }
     function siteRetakePositions(site:string){
       return site==='A'
-        ?[vec(-18,0,-8),vec(-22,0,-18),vec(-8,0,-10)]
-        :[vec(18,0,-10),vec(24,0,-22),vec(10,0,-14)];
+        ?[vec(-18,4.65,-8),vec(-22,4.65,-18),vec(-8,4.65,-10)]
+        :[vec(18,4.65,-10),vec(24,4.65,-22),vec(10,4.65,-14)];
     }
 
     function findCoverFrom(bot:any,threat:THREE.Vector3){
-      ensureNavGrid();
-      const threatEye=threat.clone();threatEye.y+=1.45;
-      let best:THREE.Vector3|null=null,bestScore=-999;
-      for(let r=2.4;r<=11;r+=2.2){
-        for(let a=0;a<Math.PI*2;a+=Math.PI/6){
-          const p=vec(bot.obj.position.x+Math.cos(a)*r,0,bot.obj.position.z+Math.sin(a)*r);
-          if(blockedAt(p.x,p.z,0.48))continue;
-          const pEye=p.clone();pEye.y+=1.45;
-          if(losClear(threatEye,pEye))continue;
-          const anchor=bot.anchor||p;
-          const score=p.distanceTo(threat)*0.38-p.distanceTo(bot.obj.position)*0.22-p.distanceTo(anchor)*0.08+(lineClear2D(bot.obj.position,p,0.42)?1.1:0);
-          if(score>bestScore){bestScore=score;best=p;}
+      const now = performance.now() * 0.001;
+      if (bot._coverCache && (now - bot._coverCache.time < 0.95)) {
+        if (bot._coverCache.threat.distanceToSquared(threat) < 6.25) {
+          return bot._coverCache.cover ? bot._coverCache.cover.clone() : null;
         }
       }
+
+      ensureNavGrid();
+      const threatEye = _vCoverEye.copy(threat);
+      if (threatEye.y < bot.obj.position.y + 0.5) threatEye.y = bot.obj.position.y + 1.45;
+      
+      let best:THREE.Vector3|null=null,bestScore=-999;
+      const awayAngle = Math.atan2(bot.obj.position.z - threat.z, bot.obj.position.x - threat.x);
+
+      // 3 radii x 8 angles = 24 candidates (down from 60 candidates)
+      for(let r = 3.2; r <= 9.6; r += 3.2){
+        for(let i = 0; i < 8; i++){
+          const a = awayAngle + ((i % 2 === 0 ? 1 : -1) * Math.floor((i + 1) / 2) * (Math.PI / 4));
+          const p = _vCoverP.set(bot.obj.position.x + Math.cos(a) * r, bot.obj.position.y, bot.obj.position.z + Math.sin(a) * r);
+          if(blockedAt(p.x, p.z, 0.48)) continue;
+          const pEye = _vRayPoint.copy(p); pEye.y += 1.45;
+          if(losClear(threatEye, pEye)) continue;
+          const anchor = bot.anchor || p;
+          const score = p.distanceTo(threat) * 0.38 - p.distanceTo(bot.obj.position) * 0.22 - p.distanceTo(anchor) * 0.08 + (lineClear2D(bot.obj.position, p, 0.42) ? 1.1 : 0);
+          if(score > bestScore){
+            bestScore = score;
+            best = p.clone();
+            if (score > 1.8 && r <= 6.4) break;
+          }
+        }
+      }
+      bot._coverCache = { time: now, threat: threat.clone(), cover: best ? best.clone() : null };
       return best;
     }
 
@@ -2418,22 +2734,26 @@ export default function Game() {
       // Determine target angle for aim simulator
       let desiredTargetAngle = { x: 0, y: bot.obj.rotation.y };
       if (enemy) {
-        const eye = bot.obj.position.clone(); eye.y += 1.45;
-        const toEnemy = enemy.pos.clone().sub(eye);
+        const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
+        const targetPos = _vAimTarget.copy(enemy.pos);
+        if (enemy.isPlayer) targetPos.y -= 0.15;
+        const toEnemy = targetPos.sub(eye);
         const dist2d = Math.sqrt(toEnemy.x * toEnemy.x + toEnemy.z * toEnemy.z);
         const yaw = Math.atan2(-toEnemy.x, -toEnemy.z);
         const pitch = Math.atan2(toEnemy.y, dist2d);
         desiredTargetAngle = { x: pitch, y: yaw };
       } else if (bot.lastSeenPos && bot.lastSeenT < 5) {
-        const eye = bot.obj.position.clone(); eye.y += 1.45;
-        const toPos = bot.lastSeenPos.clone().sub(eye);
+        const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
+        const toPos = _vAimTarget.copy(bot.lastSeenPos).sub(eye);
         const dist2d = Math.sqrt(toPos.x * toPos.x + toPos.z * toPos.z);
         const yaw = Math.atan2(-toPos.x, -toPos.z);
         const pitch = Math.atan2(toPos.y, dist2d);
         desiredTargetAngle = { x: pitch, y: yaw };
       } else if (bot.heardSoundPos && bot.heardSoundAge < 4.5) {
-        const eye = bot.obj.position.clone(); eye.y += 1.45;
-        const toPos = bot.heardSoundPos.clone().sub(eye);
+        const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
+        const toPos = _vAimTarget.copy(bot.heardSoundPos);
+        toPos.y += 1.45;
+        toPos.sub(eye);
         const dist2d = Math.sqrt(toPos.x * toPos.x + toPos.z * toPos.z);
         const yaw = Math.atan2(-toPos.x, -toPos.z);
         const pitch = Math.atan2(toPos.y, dist2d);
@@ -2476,6 +2796,9 @@ export default function Game() {
         if (bot.spine) bot.spine.rotation.y = 0;
         if (bot.head) bot.head.rotation.set(cp, 0, 0);
       }
+      if (bot.proceduralRig?.head) {
+        bot.proceduralRig.head.rotation.x = cp;
+      }
 
       // Update bot aim direction vector
       bot.aimDir.set(0, 0, -1).applyEuler(new THREE.Euler(cp, cy, 0, 'YXZ')).normalize();
@@ -2484,11 +2807,11 @@ export default function Game() {
       const stateName = bot.combatSnapshot.state;
       
       if (stateName === 'engaging' && enemy) {
-        const aimAt = enemy.pos.clone();
-        aimAt.y += enemy.ent.isPlayer ? 1.32 : 1.42;
+        const aimAt = _vAimTarget.copy(enemy.pos);
+        if (enemy.isPlayer) aimAt.y -= 0.15;
         
         // Strafe and fight logic
-        const toEnemy = enemy.pos.clone().sub(bot.obj.position); toEnemy.y = 0;
+        const toEnemy = _vSideDir.copy(enemy.pos).sub(bot.obj.position); toEnemy.y = 0;
         const dist = toEnemy.length();
         
         if (w.scoped) {
@@ -2520,9 +2843,8 @@ export default function Game() {
       }
       
       if (stateName === 'suppressing') {
-        const suppressPos = bot.lastSeenPos ? bot.lastSeenPos.clone() : (bot.heardSoundPos ? bot.heardSoundPos.clone() : null);
+        const suppressPos = bot.lastSeenPos ? _vAimTarget.copy(bot.lastSeenPos) : (bot.heardSoundPos ? _vAimTarget.copy(bot.heardSoundPos) : null);
         if (suppressPos) {
-          suppressPos.y += 1.42;
           botShootAtTarget(bot, suppressPos, dt);
         }
         return;
@@ -2717,13 +3039,11 @@ export default function Game() {
       // Team-aware spawn & loadout
       const pTeam=player.team||'CT';
       if(pTeam==='T'){
-        const target = new THREE.Vector3(state.attackSite==='A' ? -28 : -16, T_SPAWN_POS.y, T_SPAWN_POS.z);
-        const safe = findSafeSpawn(target, EYE);
+        const safe = findSafeSpawn(T_SPAWN_POS, EYE);
         player.pos.copy(safe);
         player.yaw = 0.48;
       } else {
-        const target = CT_SPAWN_POS.clone();
-        const safe = findSafeSpawn(target, EYE);
+        const safe = findSafeSpawn(CT_SPAWN_POS, EYE);
         player.pos.copy(safe);
         player.yaw = -0.35;
       }
@@ -2938,13 +3258,54 @@ export default function Game() {
     }
 
     function updateHUD(){
-      dom.hp.textContent=String(Math.max(0,Math.round(player.hp)));
+      const hpVal=Math.max(0,Math.round(player.hp));
+      dom.hp.textContent=String(hpVal);
+      if(dom.hpBar){
+        dom.hpBar.style.width=`${Math.min(100,hpVal)}%`;
+        if(hpVal>50){
+          dom.hpBar.style.background='linear-gradient(90deg, #10b981, #34d399)';
+          dom.hp.style.color='#34d399';
+        } else if(hpVal>25){
+          dom.hpBar.style.background='linear-gradient(90deg, #f59e0b, #fbbf24)';
+          dom.hp.style.color='#fbbf24';
+        } else {
+          dom.hpBar.style.background='linear-gradient(90deg, #ef4444, #f87171)';
+          dom.hp.style.color='#f87171';
+        }
+      }
+      if(dom.lowHpVignette){
+        dom.lowHpVignette.style.opacity=hpVal<=25?`${((25-hpVal)/25)*0.75}`:'0';
+      }
+
+      const armorVal=Math.max(0,Math.round(player.armor));
       const tags=[];if(player.helmet)tags.push('HELM');if(player.hasKit)tags.push('KIT');
-      dom.armor.textContent=`· ${Math.round(player.armor)} ARMOR${tags.length?` · ${tags.join(' · ')}`:''}`; 
+      dom.armor.textContent=`${armorVal}%${tags.length?` · ${tags.join(' ')}`:''}`;
+      if(dom.armorBar){
+        dom.armorBar.style.width=`${Math.min(100,armorVal)}%`;
+      }
       dom.money.textContent=String(player.money);
       dom.ctScore.textContent=String(state.ctScore);dom.tScore.textContent=String(state.tScore);
-      dom.ctAlive.textContent=String((player.alive&&player.team==='CT'?1:0)+bots.filter(b=>b.alive&&b.team==='CT').length);
-      dom.tAlive.textContent=String((player.alive&&player.team==='T'?1:0)+bots.filter(b=>b.alive&&b.team==='T').length);
+      const ctAliveCount=(player.alive&&player.team==='CT'?1:0)+bots.filter(b=>b.alive&&b.team==='CT').length;
+      const tAliveCount=(player.alive&&player.team==='T'?1:0)+bots.filter(b=>b.alive&&b.team==='T').length;
+      dom.ctAlive.textContent=String(ctAliveCount);
+      dom.tAlive.textContent=String(tAliveCount);
+
+      if(dom.ctDots){
+        dom.ctDots.replaceChildren();
+        for(let i=0;i<5;i++){
+          const pip=document.createElement('div');
+          pip.className=`alive-pip ct ${i<ctAliveCount?'active':'dead'}`;
+          dom.ctDots.appendChild(pip);
+        }
+      }
+      if(dom.tDots){
+        dom.tDots.replaceChildren();
+        for(let i=0;i<5;i++){
+          const pip=document.createElement('div');
+          pip.className=`alive-pip t ${i<tAliveCount?'active':'dead'}`;
+          dom.tDots.appendChild(pip);
+        }
+      }
       const w=activeWeapon();
       dom.weaponName.textContent=w.name+(w.scoped&&player.scoped?' · ZOOM':'');
       const ammoView = w.type === 'melee'
@@ -3022,7 +3383,11 @@ export default function Game() {
           updateBombBeep(state.bomb.timer);
           if(state.bomb.timer<=0){
             stopBombBeep(); playBombExplode();
-            const fl=new THREE.PointLight(0xff8844,6,35);fl.position.copy(state.bomb.pos);scene.add(fl);scheduleTimeout(()=>scene.remove(fl),300);
+            worldMuzzleLight.position.copy(state.bomb.pos);
+            worldMuzzleLight.intensity = 6.0;
+            worldMuzzleLight.distance = 35;
+            clearScheduledTimeout(hitmarkT.wml);
+            hitmarkT.wml = scheduleTimeout(() => { worldMuzzleLight.intensity = 0; worldMuzzleLight.distance = 8.5; }, 350);
             // Explosion particles
             for(let i=0;i<20;i++){const p=new THREE.Mesh(new THREE.SphereGeometry(0.15+Math.random()*0.2,6,6),new THREE.MeshBasicMaterial({color:0xff6622}));p.position.copy(state.bomb.pos);p.position.x+=rand(-3,3);p.position.y+=rand(0,4);p.position.z+=rand(-3,3);scene.add(p);scheduleTimeout(()=>{scene.remove(p);disposeObject3DResources(p);},800+Math.random()*400);}
             if(state.bomb.mesh){scene.remove(state.bomb.mesh);disposeObject3DResources(state.bomb.mesh);}state.bomb=null;endRound('T','Bomb detonated');
@@ -3033,7 +3398,12 @@ export default function Game() {
       const shown=state.phase==='end'?state.frozenRoundTime:(state.phase==='planted'&&state.bomb?state.bomb.timer:state.phaseT);
       const cl=Math.max(0,shown);
       dom.timer.textContent=`${Math.floor(cl/60)}:${String(Math.floor(cl%60)).padStart(2,'0')}`;
-      dom.phase.textContent=state.phase==='freeze'?'BUY':state.phase==='planted'?'BOMB':state.phase==='end'?'END':'LIVE';
+      dom.phase.textContent=state.phase==='freeze'?'BUY TIME':state.phase==='planted'?'C4 ARMED':state.phase==='end'?'ROUND OVER':'MATCH LIVE';
+      if(state.phase==='planted'){
+        dom.timer.classList.add('bomb-urgent');
+      } else {
+        dom.timer.classList.remove('bomb-urgent');
+      }
     }
 
     function updateViewModel(dt:number){
@@ -3251,7 +3621,10 @@ export default function Game() {
     addEventListener('resize',onResize);
 
     function syncAnimation(entity: any, speed: number, dt: number) {
-      if (entity.mixer && entity.actions && entity.actions.idle && entity.actions.run) {
+      const activeMixer = entity.mixer || entity.modelInstance?.mixer;
+      const activeActions = entity.actions || entity.modelInstance?.actions;
+
+      if (activeMixer && activeActions && activeActions.idle && activeActions.run) {
         const walkThreshold = 0.15;
         const runThreshold = 2.6;
         let play = 'idle';
@@ -3263,22 +3636,20 @@ export default function Game() {
 
         if (entity.currentActionName === undefined) {
           entity.currentActionName = 'idle';
-          entity.currentAction = entity.actions.idle;
+          entity.currentAction = activeActions.idle;
         }
         
         if (entity.currentActionName !== play) {
-          const current = entity.actions[play];
-          const old = entity.actions[entity.currentActionName];
+          const current = activeActions[play];
+          const old = activeActions[entity.currentActionName];
           
           if (current && old) {
-            const fade = 0.5; // fadeDuration is 0.5 in the sample
-
+            const fade = 0.35;
             current.reset();
             current.weight = 1.0;
             current.stopFading();
             old.stopFading();
 
-            // sync if not idle
             if (play !== 'idle') {
               const currentDuration = current.getClip().duration;
               const oldDuration = old.getClip().duration;
@@ -3287,18 +3658,42 @@ export default function Game() {
               }
             }
 
-            if (typeof (old as any)._scheduleFading === 'function' && typeof (current as any)._scheduleFading === 'function') {
-              (old as any)._scheduleFading(fade, old.getEffectiveWeight(), 0);
-              (current as any)._scheduleFading(fade, current.getEffectiveWeight(), 1);
-            } else {
-              old.fadeOut(fade);
-              current.fadeIn(fade);
-            }
-
+            old.fadeOut(fade);
+            current.fadeIn(fade);
             current.play();
             entity.currentActionName = play;
             entity.currentAction = current;
           }
+        }
+      }
+
+      // Articulated tactical operator rig procedural animation
+      const rig = entity.proceduralRig || entity.modelInstance?.proceduralRig;
+      if (rig) {
+        if (entity.procTime === undefined) entity.procTime = Math.random() * 10;
+        entity.procTime += dt;
+        const t = entity.procTime;
+        const isMoving = speed > 0.18;
+
+        if (isMoving) {
+          const strideSpeed = Math.min(speed, 6.0) * 2.8;
+          const legSwing = Math.sin(t * strideSpeed) * 0.58;
+          rig.leftLeg.rotation.x = legSwing;
+          rig.rightLeg.rotation.x = -legSwing;
+          
+          rig.leftArm.rotation.x = -legSwing * 0.22 - 0.45;
+          rig.rightArm.rotation.x = legSwing * 0.15 - 0.55;
+          
+          rig.torso.position.y = Math.abs(Math.sin(t * strideSpeed)) * 0.035;
+          rig.torso.rotation.z = Math.sin(t * strideSpeed * 0.5) * 0.03;
+        } else {
+          const breath = Math.sin(t * 1.8);
+          rig.leftLeg.rotation.x = 0;
+          rig.rightLeg.rotation.x = 0;
+          rig.leftArm.rotation.x = -0.45 + breath * 0.02;
+          rig.rightArm.rotation.x = -0.55 + breath * 0.02;
+          rig.torso.position.y = breath * 0.01;
+          rig.torso.rotation.z = 0;
         }
       }
 
@@ -3313,28 +3708,27 @@ export default function Game() {
       const isMoving = speed > 0.15;
 
       if (!isMoving) {
-        entity.visualGroup.position.y = Math.sin(time * 2.2) * 0.02;
-        entity.visualGroup.rotation.z = Math.sin(time * 1.5) * 0.015;
-        entity.visualGroup.rotation.x = Math.sin(time * 1.2) * 0.01;
-        entity.visualGroup.position.x = 0;
-        entity.visualGroup.position.z = 0;
+        entity.visualGroup.position.y = Math.sin(time * 2.2) * 0.015;
+        entity.visualGroup.rotation.z = Math.sin(time * 1.5) * 0.01;
+        entity.visualGroup.rotation.x = Math.sin(time * 1.2) * 0.008;
       } else {
         const bobSpeed = Math.min(speed, 6.0) * 1.8;
-        const bobAmp = 0.04 + Math.min(speed, 6.0) * 0.01;
+        const bobAmp = 0.03 + Math.min(speed, 6.0) * 0.008;
 
         entity.visualGroup.position.y = Math.sin(time * bobSpeed * 2) * bobAmp - (bobAmp * 0.5);
-        entity.visualGroup.position.x = Math.sin(time * bobSpeed) * bobAmp * 0.7;
+        entity.visualGroup.position.x = Math.sin(time * bobSpeed) * bobAmp * 0.5;
 
-        const targetLeanX = Math.min(speed, 6.0) * 0.03;
-        entity.visualGroup.rotation.x = targetLeanX + Math.sin(time * bobSpeed * 2) * 0.02;
-        entity.visualGroup.rotation.z = Math.sin(time * bobSpeed) * 0.04;
+        const targetLeanX = Math.min(speed, 6.0) * 0.025;
+        entity.visualGroup.rotation.x = targetLeanX + Math.sin(time * bobSpeed * 2) * 0.015;
+        entity.visualGroup.rotation.z = Math.sin(time * bobSpeed) * 0.03;
       }
     }
 
     let last=performance.now(),animId=0,lastBroadcast=0,lastPlayerBroadcast=0,tickCount=0;
     function tick(){
       tickCount++;
-      (window as any).__SHARED_CHOKEPOINTS__ = new Map();
+      _vSharedChokepoints.clear();
+      (window as any).__SHARED_CHOKEPOINTS__ = _vSharedChokepoints;
       try {
         const now=performance.now();const dt=Math.min(0.05,(now-last)/1000);last=now;
         if(adaptiveQuality.sampleFrame(dt)) renderer.setPixelRatio(adaptiveQuality.pixelRatio);
@@ -3349,11 +3743,13 @@ export default function Game() {
           syncAnimation(player, hspd(player.vel), dt);
 
           for(const b of bots){
-            const prevPos = b.obj.position.clone();
+            const prevX = b.obj.position.x;
+            const prevZ = b.obj.position.z;
             updateBot(b,dt);
-            if (b.mixer) b.mixer.update(dt);
-            const movedDist = hspd(b.obj.position.clone().sub(prevPos));
-            syncAnimation(b, movedDist / dt, dt);
+            const activeMixer = b.mixer || b.modelInstance?.mixer;
+            if (activeMixer) activeMixer.update(dt);
+            const movedDist = Math.hypot(b.obj.position.x - prevX, b.obj.position.z - prevZ);
+            syncAnimation(b, movedDist / Math.max(0.001, dt), dt);
           }
           updateDroppedWeapons(dt);
           updateHUD();
@@ -3545,36 +3941,55 @@ export default function Game() {
         {/* Spectator bar */}
         <div ref={specBarRef} style={{position:'absolute',bottom:'50%',left:'50%',transform:'translate(-50%,50%)',background:'linear-gradient(180deg,rgba(16,22,28,.94),rgba(8,12,18,.9))',padding:'10px 24px',border:'1px solid rgba(255,255,255,.12)',borderRadius:999,display:'none',fontSize:12,letterSpacing:'.18em',color:'#f4d89a',textAlign:'center',zIndex:5}} />
 
-        {/* Top bar */}
-        <div style={{position:'absolute',top:16,left:'50%',transform:'translateX(-50%)',display:'flex',flexDirection:'column',alignItems:'center',gap:6,fontSize:13,letterSpacing:'.14em'}}>
+        {/* Top bar — Modern Esports CS2 HUD */}
+        <div className="esports-top-bar" style={{position:'absolute',top:14,left:'50%',transform:'translateX(-50%)',display:'flex',flexDirection:'column',alignItems:'center',gap:6,fontSize:13,letterSpacing:'.14em'}}>
           <div style={{display:'flex',gap:10,alignItems:'stretch'}}>
-          <div style={{minWidth:120,background:'linear-gradient(180deg,rgba(30,40,52,.96),rgba(14,18,24,.94))',border:'1px solid rgba(135,185,255,.18)',borderRadius:14,padding:'10px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}}>
-            <div><div style={{fontSize:9,opacity:.56,letterSpacing:'.2em'}}>COUNTER-TERRORIST</div><div ref={ctAliveRef} style={{fontSize:26,fontWeight:800,lineHeight:1,color:'#87b9ff'}}>5</div></div>
-            <div style={{fontSize:9,opacity:.4}}>CT</div>
-          </div>
-          <div style={{minWidth:185,background:'linear-gradient(180deg,rgba(40,32,20,.95),rgba(18,19,24,.93))',border:'1px solid rgba(255,255,255,.08)',borderRadius:14,padding:'10px 18px',textAlign:'center'}}>
-            <div ref={phaseRef} style={{fontSize:9,opacity:.62,marginBottom:4,letterSpacing:'.22em'}}>FREEZE</div>
-            <div ref={timerRef} style={{fontSize:30,fontWeight:800,color:'#f4d89a',lineHeight:1}}>0:00</div>
-            <div style={{display:'flex',justifyContent:'center',gap:14,marginTop:6}}>
-              <span ref={ctScoreRef} style={{color:'#87b9ff',fontWeight:800,fontSize:16}}>0</span>
-              <span style={{opacity:.35,fontSize:9,letterSpacing:'.2em',alignSelf:'center'}}>TO 8</span>
-              <span ref={tScoreRef} style={{color:'#f0a366',fontWeight:800,fontSize:16}}>0</span>
+            {/* CT Team Side */}
+            <div className="team-badge ct-badge" style={{minWidth:140,background:'linear-gradient(135deg,rgba(16,28,48,.92),rgba(10,16,28,.95))',border:'1px solid rgba(0,229,255,.3)',boxShadow:'0 4px 20px rgba(0,180,255,.15)',borderRadius:16,padding:'8px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,backdropFilter:'blur(16px)'}}>
+              <div>
+                <div style={{fontSize:9,color:'#00e5ff',letterSpacing:'.22em',fontWeight:800}}>DEFENDERS</div>
+                <div style={{display:'flex',alignItems:'baseline',gap:6}}>
+                  <div ref={ctAliveRef} style={{fontSize:28,fontWeight:900,lineHeight:1,color:'#00e5ff'}}>5</div>
+                  <div style={{fontSize:9,opacity:.5}}>ALIVE</div>
+                </div>
+                <div ref={ctDotsRef} className="alive-pips-container" style={{display:'flex',gap:4,marginTop:4}} />
+              </div>
+              <div style={{fontSize:11,fontWeight:900,color:'#00e5ff',opacity:.75,border:'1px solid rgba(0,229,255,.35)',borderRadius:6,padding:'2px 7px'}}>CT</div>
+            </div>
+
+            {/* Match Timer & Score Center */}
+            <div className="match-center-plaque" style={{minWidth:190,background:'linear-gradient(180deg,rgba(18,22,30,.94),rgba(10,12,18,.96))',border:'1px solid rgba(255,255,255,.12)',borderRadius:16,padding:'8px 18px',textAlign:'center',boxShadow:'0 4px 24px rgba(0,0,0,.5)',backdropFilter:'blur(16px)'}}>
+              <div ref={phaseRef} className="match-phase-badge" style={{fontSize:9,color:'#f4d89a',letterSpacing:'.25em',fontWeight:800,marginBottom:3}}>BUY TIME</div>
+              <div ref={timerRef} className="match-timer" style={{fontSize:32,fontWeight:900,color:'#f4d89a',lineHeight:1,fontVariantNumeric:'tabular-nums'}}>0:00</div>
+              <div style={{display:'flex',justifyContent:'center',alignItems:'center',gap:12,marginTop:5}}>
+                <span ref={ctScoreRef} style={{color:'#00e5ff',fontWeight:900,fontSize:18}}>0</span>
+                <span style={{opacity:.4,fontSize:9,letterSpacing:'.18em'}}>FIRST TO 8</span>
+                <span ref={tScoreRef} style={{color:'#ffa000',fontWeight:900,fontSize:18}}>0</span>
+              </div>
+            </div>
+
+            {/* T Team Side */}
+            <div className="team-badge t-badge" style={{minWidth:140,background:'linear-gradient(135deg,rgba(48,24,14,.92),rgba(28,14,8,.95))',border:'1px solid rgba(255,160,0,.3)',boxShadow:'0 4px 20px rgba(255,140,0,.15)',borderRadius:16,padding:'8px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,backdropFilter:'blur(16px)'}}>
+              <div style={{fontSize:11,fontWeight:900,color:'#ffa000',opacity:.75,border:'1px solid rgba(255,160,0,.35)',borderRadius:6,padding:'2px 7px'}}>T</div>
+              <div style={{textAlign:'right'}}>
+                <div style={{fontSize:9,color:'#ffa000',letterSpacing:'.22em',fontWeight:800}}>ATTACKERS</div>
+                <div style={{display:'flex',alignItems:'baseline',justifyContent:'flex-end',gap:6}}>
+                  <div style={{fontSize:9,opacity:.5}}>ALIVE</div>
+                  <div ref={tAliveRef} style={{fontSize:28,fontWeight:900,lineHeight:1,color:'#ffa000'}}>5</div>
+                </div>
+                <div ref={tDotsRef} className="alive-pips-container" style={{display:'flex',gap:4,marginTop:4,justifyContent:'flex-end'}} />
+              </div>
             </div>
           </div>
-          <div style={{minWidth:120,background:'linear-gradient(180deg,rgba(48,28,18,.96),rgba(18,14,10,.94))',border:'1px solid rgba(240,163,102,.18)',borderRadius:14,padding:'10px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}}>
-            <div><div style={{fontSize:9,opacity:.56,letterSpacing:'.2em'}}>TERRORISTS</div><div ref={tAliveRef} style={{fontSize:26,fontWeight:800,lineHeight:1,color:'#f0a366'}}>5</div></div>
-            <div style={{fontSize:9,opacity:.4}}>T</div>
-          </div>
-          </div>
           {/* Round history dots */}
-          <div ref={roundHistRef} style={{display:'flex',gap:4,padding:'3px 8px',background:'rgba(10,12,16,.7)',borderRadius:999}} />
+          <div ref={roundHistRef} style={{display:'flex',gap:4,padding:'4px 10px',background:'rgba(8,10,14,.85)',borderRadius:999,border:'1px solid rgba(255,255,255,.08)',backdropFilter:'blur(8px)'}} />
         </div>
 
         {/* Minimap — top-left corner (CS2-style) */}
-        <div style={{position:'absolute',top:14,left:14,borderRadius:12,overflow:'hidden',border:'1px solid rgba(255,255,255,.1)',boxShadow:'0 4px 28px rgba(0,0,0,.6),0 0 0 1px rgba(0,0,0,.3)',background:'rgba(6,8,12,0.95)'}}>
-          <canvas ref={minimapRef} width={220} height={220} style={{display:'block',borderRadius:11}} />
-          <div style={{position:'absolute',top:6,left:8,fontSize:8,letterSpacing:'.18em',color:'rgba(255,255,255,.35)',fontWeight:600,textTransform:'uppercase'}}>RADAR</div>
-          <div style={{position:'absolute',top:5,right:8,fontSize:8,letterSpacing:'.12em',color:'rgba(255,255,255,.25)',fontWeight:500}}>{mapRadarName}</div>
+        <div style={{position:'absolute',top:14,left:14,borderRadius:14,overflow:'hidden',border:'1px solid rgba(0,229,255,.25)',boxShadow:'0 8px 32px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.4)',background:'rgba(6,8,12,0.95)',backdropFilter:'blur(16px)'}}>
+          <canvas ref={minimapRef} width={220} height={220} style={{display:'block',borderRadius:13}} />
+          <div style={{position:'absolute',top:6,left:8,fontSize:8,letterSpacing:'.2em',color:'#00e5ff',fontWeight:700,textTransform:'uppercase'}}>RADAR GRID</div>
+          <div style={{position:'absolute',top:5,right:8,fontSize:8,letterSpacing:'.12em',color:'rgba(255,255,255,.4)',fontWeight:600}}>{mapRadarName}</div>
         </div>
 
         {/* Killfeed */}
@@ -3608,28 +4023,48 @@ export default function Game() {
         {/* Scoreboard */}
         <div ref={scoreboardRef} className="game-scoreboard" style={{display:'none'}} />
 
-        {/* Bottom HUD */}
-        <div style={{position:'absolute',bottom:18,left:16,right:16,display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:16}}>
-          <div style={{display:'flex',flexDirection:'column',gap:7}}>
-            <div style={{background:'linear-gradient(180deg,rgba(20,26,32,.9),rgba(11,14,18,.84))',border:'1px solid rgba(255,255,255,.07)',padding:'11px 15px',borderRadius:14,fontSize:12,letterSpacing:'.08em'}}>
-              <span style={{display:'block',fontSize:9,letterSpacing:'.22em',opacity:.56,marginBottom:5}}>SURVIVAL</span>
-              <div style={{display:'flex',alignItems:'baseline',gap:9}}>
-                <span ref={hpRef} style={{color:'#92d7a3',fontSize:30,fontWeight:800,lineHeight:1}}>100</span>
-                <span style={{fontSize:11,opacity:.6}}>HP</span>
-                <span ref={armorRef} style={{color:'#a9c9ff',fontSize:12}}>· 0 ARMOR</span>
+        {/* Bottom HUD — Esports Glassmorphic Survival & Weapon Cards */}
+        <div style={{position:'absolute',bottom:20,left:20,right:20,display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:16}}>
+          {/* Survival & Economy Card */}
+          <div className="hud-glass-card survival-card" style={{display:'flex',flexDirection:'column',gap:9,minWidth:230,background:'linear-gradient(135deg,rgba(14,20,28,.88),rgba(8,11,16,.94))',border:'1px solid rgba(255,255,255,.12)',borderRadius:18,padding:'14px 18px',boxShadow:'0 12px 32px rgba(0,0,0,.6)',backdropFilter:'blur(16px)'}}>
+            {/* Health Row */}
+            <div>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
+                <span style={{fontSize:9,letterSpacing:'.25em',fontWeight:800,color:'rgba(255,255,255,.45)'}}>+ HEALTH</span>
+                <span ref={hpRef} style={{color:'#34d399',fontSize:32,fontWeight:900,lineHeight:1,fontVariantNumeric:'tabular-nums'}}>100</span>
+              </div>
+              <div style={{height:5,width:'100%',background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
+                <div ref={hpBarRef} style={{height:'100%',width:'100%',background:'linear-gradient(90deg,#10b981,#34d399)',borderRadius:999,transition:'width .15s ease, background .3s'}} />
               </div>
             </div>
-            <div style={{background:'linear-gradient(180deg,rgba(20,26,32,.9),rgba(11,14,18,.84))',border:'1px solid rgba(255,255,255,.07)',padding:'11px 15px',borderRadius:14,fontSize:12}}>
-              <span style={{display:'block',fontSize:9,letterSpacing:'.22em',opacity:.56,marginBottom:5}}>ECONOMY</span>
-              $<span ref={moneyRef} style={{color:'#f4d89a',fontSize:24,fontWeight:800}}>800</span>
+
+            {/* Armor Row */}
+            <div>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
+                <span style={{fontSize:9,letterSpacing:'.22em',fontWeight:700,color:'rgba(255,255,255,.45)'}}>🛡 ARMOR</span>
+                <span ref={armorRef} style={{color:'#93c5fd',fontSize:12,fontWeight:700}}>0%</span>
+              </div>
+              <div style={{height:4,width:'100%',background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
+                <div ref={armorBarRef} style={{height:'100%',width:'0%',background:'linear-gradient(90deg,#3b82f6,#60a5fa)',borderRadius:999,transition:'width .15s ease'}} />
+              </div>
+            </div>
+
+            {/* Economy Badge */}
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginTop:2,paddingTop:6,borderTop:'1px solid rgba(255,255,255,.06)'}}>
+              <span style={{fontSize:9,letterSpacing:'.22em',opacity:.5,fontWeight:700}}>CREDITS</span>
+              <div style={{fontSize:20,fontWeight:900,color:'#fcd34d',letterSpacing:'.04em'}}>
+                $<span ref={moneyRef}>800</span>
+              </div>
             </div>
           </div>
 
-          <div style={{display:'flex',flexDirection:'column',gap:7,alignItems:'flex-end'}}>
-            <div ref={weaponNameRef} style={{textAlign:'right',fontSize:10,opacity:.72,letterSpacing:'.28em',marginBottom:4}}>KNIFE</div>
-            <div ref={ammoRef} style={{background:'linear-gradient(180deg,rgba(20,26,32,.9),rgba(11,14,18,.84))',border:'1px solid rgba(255,255,255,.07)',padding:'11px 15px',borderRadius:14,fontSize:32,fontWeight:800,textAlign:'right',lineHeight:1}}>
-              <span ref={ammoPrimaryRef}>—</span>{' '}
-              <small ref={ammoReserveRef} style={{fontSize:15,opacity:.55,fontWeight:600,display:'none'}} />
+          {/* Weapon & Ammo Card */}
+          <div className="hud-glass-card weapon-card" style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:6,minWidth:210,background:'linear-gradient(135deg,rgba(14,20,28,.88),rgba(8,11,16,.94))',border:'1px solid rgba(255,255,255,.12)',borderRadius:18,padding:'14px 18px',boxShadow:'0 12px 32px rgba(0,0,0,.6)',backdropFilter:'blur(16px)'}}>
+            <div ref={weaponNameRef} style={{textAlign:'right',fontSize:11,fontWeight:800,letterSpacing:'.24em',color:'#f4d89a',textTransform:'uppercase'}}>KNIFE</div>
+            <div style={{display:'flex',alignItems:'baseline',gap:6}}>
+              <span ref={ammoPrimaryRef} style={{fontSize:40,fontWeight:900,lineHeight:1,color:'#f3eee2',fontVariantNumeric:'tabular-nums'}}>—</span>
+              <span style={{fontSize:18,opacity:.4,fontWeight:600}}>/</span>
+              <small ref={ammoReserveRef} style={{fontSize:18,opacity:.7,fontWeight:700,color:'#cbd5e1'}} />
             </div>
           </div>
         </div>
@@ -3884,6 +4319,22 @@ export default function Game() {
         @keyframes gm-pulse{50%{opacity:.38}}
         input::placeholder{color:rgba(255,255,255,.28)}
         input:focus{border-color:rgba(255,255,255,.28)!important;box-shadow:0 0 0 3px rgba(255,255,255,.06)}
+
+        /* Alive pips & Esports HUD elements */
+        .alive-pip{width:14px;height:4px;border-radius:2px;transition:all .2s ease;background:rgba(255,255,255,.18)}
+        .alive-pip.ct.active{background:#00e5ff;box-shadow:0 0 8px rgba(0,229,255,.75)}
+        .alive-pip.t.active{background:#ffa000;box-shadow:0 0 8px rgba(255,160,0,.75)}
+        .alive-pip.dead{background:rgba(255,255,255,.12);opacity:.35}
+        .bomb-urgent{color:#ff3344!important;animation:bomb-flash .45s infinite alternate}
+        @keyframes bomb-flash{0%{opacity:1;transform:scale(1)}100%{opacity:.4;transform:scale(1.06)}}
+
+        .hud-glass-card{transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+        .hud-glass-card:hover{border-color:rgba(255,255,255,.24);box-shadow:0 16px 40px rgba(0,0,0,.75)}
+        .survival-card:hover{transform:translateY(-2px)}
+        .weapon-card:hover{transform:translateY(-2px)}
+        .team-badge{transition:transform .2s ease,border-color .2s ease}
+        .team-badge:hover{transform:translateY(-1px)}
+
         @media (max-width:720px){
           .game-lobby-card{max-width:430px!important;max-height:calc(100vh - 24px)!important;overflow:auto!important;border-radius:12px!important;padding:22px 16px 20px!important}
           .game-team-grid{grid-template-columns:1fr!important;gap:10px!important}

@@ -6,6 +6,7 @@ import {
   checkSlopeAngle,
   lerpCrouchHeight,
   moveWithCapsuleCollision,
+  canStairStep,
   type Vec3,
   type Collider,
   type CapsuleConfig,
@@ -130,3 +131,44 @@ test('moveWithCapsuleCollision slides along walls instead of stopping', () => {
     `Player should slide along the wall in Z direction but z=${result.position.z}`,
   );
 });
+
+// ── canStairStep ────────────────────────────────────────────────────────────
+
+test('canStairStep steps over low curb but refuses high obstacles', () => {
+  const capsule: CapsuleConfig = { radius: 0.3, height: 1.6 };
+  const position: Vec3 = { x: 0, y: 1.6, z: 0 }; // feet at y=0, eye at 1.6
+  const curb: Collider = {
+    min: { x: 0.2, y: 0, z: -2 },
+    max: { x: 1.0, y: 0.15, z: 2 }, // 15cm curb
+  };
+  const highWall: Collider = {
+    min: { x: 0.2, y: 0, z: -2 },
+    max: { x: 1.0, y: 1.5, z: 2 }, // 1.5m obstacle
+  };
+
+  const forwardVel: Vec3 = { x: 0.2, y: 0, z: 0 };
+
+  const curbStep = canStairStep(position, forwardVel, [curb], capsule, 0.22);
+  assert.equal(curbStep.canStep, true, 'Player should be able to step over a 15cm curb');
+  assert.ok(curbStep.newY >= position.y, 'Player Y should increase or stay level after stepping on curb');
+
+  const wallStep = canStairStep(position, forwardVel, [highWall], capsule, 0.22);
+  assert.equal(wallStep.canStep, false, 'Player should NOT be able to step over a 1.5m wall');
+});
+
+test('moveWithCapsuleCollision automatically stair-steps over curbs', () => {
+  const capsule: CapsuleConfig = { radius: 0.3, height: 1.6 };
+  const position: Vec3 = { x: 0, y: 1.6, z: 0 };
+  const velocity: Vec3 = { x: 5, y: 0, z: 0 };
+  const dt = 0.05; // moves to x=0.25, curb is at x=[0.1, 1.0]
+
+  const curb: Collider = {
+    min: { x: 0.1, y: 0, z: -2 },
+    max: { x: 1.0, y: 0.15, z: 2 },
+  };
+
+  const result = moveWithCapsuleCollision(position, velocity, dt, capsule, [curb], 0.22);
+  assert.ok(result.position.x > position.x, 'Player should move forward over curb');
+  assert.ok(result.position.y >= position.y, 'Player should raise over curb height');
+});
+

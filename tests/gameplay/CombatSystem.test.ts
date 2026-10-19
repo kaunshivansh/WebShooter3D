@@ -127,3 +127,28 @@ test('computeDamage applies range falloff', () => {
   // damage = 100 * 1.0 * 0.94 = 94
   assert.equal(result.damage, 94);
 });
+
+test('findHitPart selects closest entry hitbox when ray intersects multiple parts', () => {
+  const entityPos: Vec3 = { x: 0, y: 0, z: 5 };
+  // Ray shot along +X from the left, hitting the left arm first at x = -0.35, then penetrating into torso
+  const rayOrigin: Vec3 = { x: -2, y: 1.20, z: 5 };
+  const rayDir: Vec3 = { x: 1, y: 0, z: 0 };
+
+  const result = findHitPart(rayOrigin, rayDir, entityPos);
+  assert.notEqual(result, null);
+  // Arm is at radiusX: 0.35, Torso is at radiusX: 0.22.
+  // The entry into the arm happens at x = -0.35 (dist = 1.65).
+  // Entry into torso happens at x = -0.22 (dist = 1.78).
+  assert.equal(result!.part, 'arm');
+  assert.ok(result!.distance < 1.70);
+});
+
+test('findHitPart correctly registers torso hit from front', () => {
+  const entityPos: Vec3 = { x: 0, y: 0, z: 5 };
+  const rayOrigin: Vec3 = { x: 0, y: 1.20, z: 0 };
+  const rayDir: Vec3 = { x: 0, y: 0, z: 1 };
+
+  const result = findHitPart(rayOrigin, rayDir, entityPos);
+  assert.notEqual(result, null);
+  assert.equal(result!.part, 'torso');
+});

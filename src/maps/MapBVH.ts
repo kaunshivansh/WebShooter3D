@@ -96,15 +96,17 @@ export class MapBVH {
     return null;
   }
 
+  private losDir = new THREE.Vector3();
+
   public losClear(from: THREE.Vector3, to: THREE.Vector3): boolean {
     if (!this.mergedMesh) return true;
 
-    const dir = new THREE.Vector3().subVectors(to, from);
-    const dist = dir.length();
+    this.losDir.subVectors(to, from);
+    const dist = this.losDir.length();
     if (dist < 0.05) return true;
-    dir.normalize();
+    this.losDir.multiplyScalar(1 / dist);
 
-    this.raycaster.set(from, dir);
+    this.raycaster.set(from, this.losDir);
     this.raycaster.far = dist - 0.05;
 
     const hits = this.raycaster.intersectObject(this.mergedMesh, false);

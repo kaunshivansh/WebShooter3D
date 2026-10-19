@@ -41,6 +41,25 @@ export const MAP_MANIFEST: TacticalMapManifest = {
   version: 1,
   maps: [
     {
+      id: 'custom_city',
+      name: 'Custom City',
+      theme: 'urban',
+      assetRoot: '/assets/models/',
+      metadataPath: '/assets/maps/custom_city.json',
+      sourceLicense: 'MIT',
+      bombSites: [
+        { id: 'A', position: [-12, 0, 15], radius: 4.5 },
+        { id: 'B', position: [12, 0, -15], radius: 4.5 },
+      ],
+      spawns: [
+        { team: 'CT', position: [30, 0, 25], yaw: -0.35 },
+        { team: 'T', position: [-35, 0, -30], yaw: 0.48 },
+      ],
+      lanes: ['A warehouse', 'mid street', 'B yard', 'CT alley', 'T square'],
+      callouts: ['T Base', 'A Site', 'A Warehouse', 'Mid Street', 'B Site', 'B Platform', 'CT Base'],
+      performanceBudget: { maxDrawCalls: 450, maxTriangles: 250_000, maxTextureMegabytes: 50 },
+    },
+    {
       id: 'city',
       name: 'City Grid',
       theme: 'urban',

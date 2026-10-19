@@ -127,21 +127,27 @@ export function findHitPart(
 ): { part: BodyPart; distance: number } | null {
   const bounds = computeHitboxBounds(entityPosition, layout);
 
-  // Index bounds by part for ordered lookup
-  const boundsByPart = new Map<BodyPart, HitboxBounds>();
-  for (const b of bounds) {
-    boundsByPart.set(b.part, b);
-  }
+  let closestHit: { part: BodyPart; distance: number; priorityIndex: number } | null = null;
 
-  for (const part of HITBOX_CHECK_ORDER) {
-    const hitbox = boundsByPart.get(part);
-    if (!hitbox) continue;
-
+  for (const hitbox of bounds) {
     const result = rayIntersectsHitbox(rayOrigin, rayDir, hitbox);
-    if (result.hit) {
-      return { part, distance: result.distance };
+    if (result.hit && result.distance >= 0) {
+      const priorityIndex = HITBOX_CHECK_ORDER.indexOf(hitbox.part);
+      if (!closestHit) {
+        closestHit = { part: hitbox.part, distance: result.distance, priorityIndex };
+      } else {
+        // If entry points are essentially at the same depth (within 2cm), use check order priority (e.g. head > torso)
+        const distDiff = result.distance - closestHit.distance;
+        if (Math.abs(distDiff) < 0.02) {
+          if (priorityIndex < closestHit.priorityIndex) {
+            closestHit = { part: hitbox.part, distance: result.distance, priorityIndex };
+          }
+        } else if (distDiff < 0) {
+          closestHit = { part: hitbox.part, distance: result.distance, priorityIndex };
+        }
+      }
     }
   }
 
-  return null;
+  return closestHit ? { part: closestHit.part, distance: closestHit.distance } : null;
 }

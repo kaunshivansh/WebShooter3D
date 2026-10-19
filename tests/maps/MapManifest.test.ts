@@ -9,7 +9,7 @@ test('MAP_MANIFEST declares backed competitive tactical map with valid metadata'
   assert.deepEqual(result.errors, []);
   assert.deepEqual(
     MAP_MANIFEST.maps.map((map) => map.id),
-    ['city']
+    ['custom_city', 'city']
   );
 });
 
