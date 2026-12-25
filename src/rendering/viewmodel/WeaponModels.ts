@@ -127,92 +127,92 @@ export function createWeaponModel(
       break;
 
     case 'usp':
-      addMesh(new box(0.11, 0.14, 0.48), M.gunPoly, 0.18, -0.21, -0.32);
-      addMesh(new box(0.095, 0.09, 0.38), M.gunSteel, 0.18, -0.145, -0.28);
-      addMesh(new cyl(0.026, 0.026, 0.64, 12), M.gunMetal, 0.18, -0.165, -0.82, 0, 0, Math.PI / 2);
-      addMesh(new box(0.095, 0.26, 0.15), M.gunPoly, 0.16, -0.33, -0.07, -0.34);
-      addMesh(new box(0.02, 0.015, 0.46), M.gunMetal, 0.18, -0.108, -0.27);
-      muzzle.position.set(0.18, -0.165, -1.14);
+      addMesh(new box(0.085, 0.12, 0.44), M.gunPoly, 0.19, -0.21, -0.34);
+      addMesh(new box(0.078, 0.082, 0.38), M.gunSteel, 0.19, -0.145, -0.30);
+      addMesh(new cyl(0.022, 0.022, 0.48, 12), M.gunMetal, 0.19, -0.155, -0.74, Math.PI / 2, 0, 0);
+      addMesh(new box(0.076, 0.24, 0.12), M.gunPoly, 0.18, -0.32, -0.12, -0.28);
+      addMesh(new box(0.016, 0.018, 0.42), M.gunMetal, 0.19, -0.098, -0.29);
+      muzzle.position.set(0.19, -0.155, -0.99);
       break;
 
     case 'deagle':
-      addMesh(new box(0.12, 0.14, 0.56), M.gunSteel, 0.20, -0.21, -0.33);
-      addMesh(new box(0.14, 0.12, 0.48), M.gunSteel, 0.20, -0.12, -0.31);
-      addMesh(new box(0.10, 0.28, 0.17), M.gunPoly, 0.17, -0.36, -0.05, -0.38);
-      addMesh(new box(0.08, 0.06, 0.24), M.gunSteel, 0.20, -0.175, -0.68);
-      addMesh(new cyl(0.028, 0.028, 0.06, 12), M.gunSteel, 0.20, -0.13, -0.60, 0, 0, Math.PI / 2);
-      muzzle.position.set(0.20, -0.13, -0.64);
+      addMesh(new box(0.095, 0.12, 0.50), M.gunSteel, 0.19, -0.205, -0.34);
+      addMesh(new box(0.105, 0.105, 0.46), M.gunSteel, 0.19, -0.125, -0.33);
+      addMesh(new box(0.082, 0.25, 0.13), M.gunPoly, 0.18, -0.33, -0.11, -0.32);
+      addMesh(new box(0.072, 0.06, 0.22), M.gunSteel, 0.19, -0.165, -0.62);
+      addMesh(new cyl(0.024, 0.024, 0.08, 12), M.gunMetal, 0.19, -0.135, -0.59, Math.PI / 2, 0, 0);
+      muzzle.position.set(0.19, -0.135, -0.64);
       break;
 
     case 'glock':
-      addMesh(new box(0.10, 0.12, 0.46), M.gunPoly, 0.18, -0.21, -0.30);
-      addMesh(new box(0.09, 0.09, 0.38), M.gunSteel, 0.18, -0.150, -0.27);
-      addMesh(new box(0.09, 0.23, 0.16), M.gunPoly, 0.16, -0.33, -0.08, -0.34);
-      addMesh(new box(0.02, 0.01, 0.40), M.gunSteel, 0.18, -0.100, -0.28);
-      addMesh(new cyl(0.018, 0.018, 0.04, 12), M.gunSteel, 0.18, -0.16, -0.48, 0, 0, Math.PI / 2);
-      muzzle.position.set(0.18, -0.16, -0.51);
+      addMesh(new box(0.082, 0.105, 0.42), M.gunPoly, 0.19, -0.21, -0.31);
+      addMesh(new box(0.076, 0.080, 0.38), M.gunSteel, 0.19, -0.148, -0.28);
+      addMesh(new box(0.074, 0.22, 0.12), M.gunPoly, 0.18, -0.32, -0.12, -0.30);
+      addMesh(new box(0.016, 0.014, 0.38), M.gunSteel, 0.19, -0.102, -0.28);
+      addMesh(new cyl(0.017, 0.017, 0.06, 12), M.gunMetal, 0.19, -0.155, -0.50, Math.PI / 2, 0, 0);
+      muzzle.position.set(0.19, -0.155, -0.54);
       break;
 
     case 'mp9':
-      addMesh(new box(0.11, 0.14, 0.52), M.gunPoly, 0.18, -0.21, -0.33);
-      addMesh(new cyl(0.025, 0.025, 0.52, 12), M.gunSteel, 0.19, -0.19, -0.86, 0, 0, Math.PI / 2);
-      addMesh(new box(0.08, 0.30, 0.11), M.gunPoly, 0.15, -0.37, -0.19, -0.14);
-      addMesh(new box(0.035, 0.22, 0.16), M.gunSteel, 0.21, -0.36, -0.52, 0.26);
-      addMesh(new box(0.08, 0.22, 0.11), M.gunPoly, 0.18, -0.28, -0.60, -0.1);
-      addMesh(new box(0.09, 0.06, 0.40), M.gunSteel, 0.18, -0.13, -0.40);
-      addMesh(new box(0.05, 0.05, 0.10), M.optic, 0.18, -0.07, -0.30);
-      muzzle.position.set(0.19, -0.19, -1.12);
+      addMesh(new box(0.095, 0.13, 0.48), M.gunPoly, 0.19, -0.21, -0.34);
+      addMesh(new cyl(0.024, 0.024, 0.44, 12), M.gunMetal, 0.19, -0.185, -0.78, Math.PI / 2, 0, 0);
+      addMesh(new box(0.068, 0.28, 0.09), M.gunPoly, 0.18, -0.36, -0.20, -0.14);
+      addMesh(new box(0.036, 0.20, 0.12), M.gunSteel, 0.19, -0.35, -0.50, 0.24);
+      addMesh(new box(0.068, 0.20, 0.09), M.gunPoly, 0.19, -0.28, -0.56, -0.1);
+      addMesh(new box(0.082, 0.048, 0.38), M.gunSteel, 0.19, -0.13, -0.38);
+      addMesh(new box(0.048, 0.048, 0.10), M.optic, 0.19, -0.075, -0.30);
+      muzzle.position.set(0.19, -0.185, -1.01);
       break;
 
     case 'mac10':
-      addMesh(new box(0.11, 0.18, 0.44), M.gunSteel, 0.18, -0.21, -0.33);
-      addMesh(new cyl(0.038, 0.038, 0.42, 12), M.gunSteel, 0.19, -0.185, -0.77, 0, 0, Math.PI / 2);
-      addMesh(new box(0.08, 0.32, 0.11), M.gunPoly, 0.15, -0.38, -0.12, -0.11);
-      addMesh(new box(0.04, 0.26, 0.14), M.gunSteel, 0.18, -0.38, -0.14, 0);
-      addMesh(new box(0.035, 0.08, 0.14), M.gunMetal, 0.18, -0.10, -0.20);
-      addMesh(new box(0.08, 0.04, 0.22), M.gunSteel, 0.18, -0.18, -0.58);
-      muzzle.position.set(0.18, -0.175, -1.14);
+      addMesh(new box(0.095, 0.16, 0.42), M.gunSteel, 0.19, -0.21, -0.34);
+      addMesh(new cyl(0.034, 0.034, 0.38, 12), M.gunMetal, 0.19, -0.185, -0.73, Math.PI / 2, 0, 0);
+      addMesh(new box(0.068, 0.30, 0.09), M.gunPoly, 0.18, -0.36, -0.15, -0.10);
+      addMesh(new box(0.038, 0.24, 0.12), M.gunSteel, 0.19, -0.37, -0.16, 0);
+      addMesh(new box(0.032, 0.06, 0.12), M.gunMetal, 0.19, -0.11, -0.22);
+      addMesh(new box(0.072, 0.04, 0.20), M.gunSteel, 0.19, -0.18, -0.56);
+      muzzle.position.set(0.19, -0.185, -0.94);
       break;
 
     case 'm4a1':
-      addMesh(new box(0.10, 0.14, 0.58), M.gunMetal, 0.20, -0.21, -0.33);
-      addMesh(new cyl(0.026, 0.026, 0.80, 12), M.gunSteel, 0.21, -0.185, -0.96, 0, 0, Math.PI / 2);
-      addMesh(new cyl(0.048, 0.048, 0.44, 14), M.gunMetal, 0.21, -0.185, -1.36, 0, 0, Math.PI / 2);
-      addMesh(new box(0.08, 0.26, 0.14), M.gunPoly, 0.16, -0.37, -0.24, 0.16);
-      addMesh(new box(0.10, 0.18, 0.30), M.gunPoly, 0.13, -0.23, -0.06);
-      addMesh(new box(0.08, 0.10, 0.46), M.gunPoly, 0.20, -0.15, -0.72);
-      addMesh(new box(0.05, 0.28, 0.12), M.gunMetal, 0.20, -0.34, -0.40, -0.1);
-      addMesh(new box(0.06, 0.055, 0.17), M.optic, 0.20, -0.07, -0.48);
-      addMesh(new cyl(0.018, 0.018, 0.12, 12), M.gunSteel, 0.20, -0.07, -0.41, 0, 0, Math.PI / 2);
-      addMesh(new box(0.025, 0.02, 0.17), M.lens, 0.20, -0.07, -0.48);
-      muzzle.position.set(0.21, -0.185, -1.58);
+      addMesh(new box(0.09, 0.13, 0.56), M.gunMetal, 0.20, -0.21, -0.34);
+      addMesh(new cyl(0.020, 0.020, 0.72, 12), M.gunSteel, 0.20, -0.182, -0.92, Math.PI / 2, 0, 0);
+      addMesh(new cyl(0.036, 0.036, 0.38, 14), M.gunMetal, 0.20, -0.182, -1.32, Math.PI / 2, 0, 0);
+      addMesh(new box(0.07, 0.24, 0.11), M.gunPoly, 0.19, -0.35, -0.22, 0.18);
+      addMesh(new box(0.09, 0.15, 0.28), M.gunPoly, 0.16, -0.22, -0.04);
+      addMesh(new box(0.078, 0.09, 0.44), M.gunPoly, 0.20, -0.16, -0.72);
+      addMesh(new box(0.048, 0.26, 0.11), M.gunMetal, 0.20, -0.34, -0.40, -0.12);
+      addMesh(new box(0.056, 0.052, 0.17), M.optic, 0.20, -0.08, -0.44);
+      addMesh(new cyl(0.017, 0.017, 0.12, 12), M.gunSteel, 0.20, -0.08, -0.42, Math.PI / 2, 0, 0);
+      addMesh(new box(0.028, 0.024, 0.18), M.lens, 0.20, -0.08, -0.44);
+      muzzle.position.set(0.20, -0.182, -1.52);
       break;
 
     case 'ak47':
-      addMesh(new box(0.10, 0.14, 0.58), M.gunMetal, 0.20, -0.21, -0.33);
-      addMesh(new cyl(0.022, 0.022, 0.72, 12), M.gunSteel, 0.21, -0.185, -0.92, 0, 0, Math.PI / 2);
-      addMesh(new cyl(0.012, 0.012, 0.68, 8), M.gunSteel, 0.21, -0.14, -0.88, 0, 0, Math.PI / 2);
-      addMesh(new box(0.08, 0.26, 0.12), M.gunWood, 0.16, -0.38, -0.24, 0.27, 0, -0.06);
-      addMesh(new box(0.10, 0.17, 0.36), M.gunWood, 0.12, -0.22, -0.05);
-      addMesh(new box(0.09, 0.10, 0.32), M.gunWood, 0.21, -0.16, -0.70);
-      addMesh(new box(0.05, 0.30, 0.13), M.gunSteel, 0.20, -0.38, -0.46, -0.25);
-      addMesh(new box(0.05, 0.08, 0.13), M.gunSteel, 0.20, -0.46, -0.48, -0.45);
-      addMesh(new cyl(0.016, 0.016, 0.10, 8), M.gunSteel, 0.21, -0.185, -0.87, Math.PI / 2, 0, 0);
-      muzzle.position.set(0.21, -0.185, -1.36);
+      addMesh(new box(0.092, 0.13, 0.56), M.gunMetal, 0.20, -0.21, -0.34);
+      addMesh(new cyl(0.018, 0.018, 0.72, 12), M.gunSteel, 0.20, -0.185, -0.92, Math.PI / 2, 0, 0);
+      addMesh(new cyl(0.011, 0.011, 0.56, 8), M.gunMetal, 0.20, -0.14, -0.82, Math.PI / 2, 0, 0);
+      addMesh(new box(0.072, 0.24, 0.11), M.gunWood, 0.19, -0.36, -0.22, 0.25, 0, -0.04);
+      addMesh(new box(0.092, 0.15, 0.34), M.gunWood, 0.16, -0.22, -0.03);
+      addMesh(new box(0.085, 0.092, 0.32), M.gunWood, 0.20, -0.165, -0.68);
+      addMesh(new box(0.048, 0.28, 0.11), M.gunSteel, 0.20, -0.36, -0.46, -0.25);
+      addMesh(new box(0.048, 0.08, 0.11), M.gunSteel, 0.20, -0.45, -0.49, -0.45);
+      addMesh(new cyl(0.015, 0.015, 0.08, 8), M.gunSteel, 0.20, -0.185, -1.24, Math.PI / 2, 0, 0);
+      muzzle.position.set(0.20, -0.185, -1.29);
       break;
 
     case 'awp':
-      addMesh(new box(0.12, 0.15, 0.84), M.gunPoly, 0.21, -0.21, -0.30);
-      addMesh(new cyl(0.028, 0.028, 1.24, 12), M.gunSteel, 0.22, -0.165, -1.10, 0, 0, Math.PI / 2);
-      addMesh(new cyl(0.038, 0.038, 0.14, 12), M.gunSteel, 0.22, -0.165, -1.76, 0, 0, Math.PI / 2);
-      addMesh(new cyl(0.048, 0.048, 0.64, 16), M.optic, 0.19, -0.04, -0.54, 0, 0, Math.PI / 2);
-      addMesh(new cyl(0.056, 0.056, 0.08, 16), M.optic, 0.19, -0.04, -0.84, 0, 0, Math.PI / 2);
-      addMesh(new box(0.024, 0.02, 0.64), M.lens, 0.19, -0.04, -0.54);
-      addMesh(new box(0.09, 0.22, 0.14), M.gunPoly, 0.18, -0.38, -0.26, 0.1);
-      addMesh(new box(0.14, 0.17, 0.48), M.gunPoly, 0.09, -0.23, 0.02);
-      addMesh(new box(0.10, 0.08, 0.52), M.gunPoly, 0.21, -0.13, -0.74);
-      addMesh(new box(0.06, 0.16, 0.14), M.gunSteel, 0.21, -0.30, -0.42);
-      muzzle.position.set(0.22, -0.165, -1.84);
+      addMesh(new box(0.10, 0.135, 0.80), M.gunPoly, 0.20, -0.21, -0.32);
+      addMesh(new cyl(0.022, 0.022, 1.18, 12), M.gunSteel, 0.20, -0.17, -1.08, Math.PI / 2, 0, 0);
+      addMesh(new cyl(0.032, 0.032, 0.14, 12), M.gunMetal, 0.20, -0.17, -1.68, Math.PI / 2, 0, 0);
+      addMesh(new cyl(0.040, 0.040, 0.56, 16), M.optic, 0.20, -0.06, -0.48, Math.PI / 2, 0, 0);
+      addMesh(new cyl(0.048, 0.048, 0.08, 16), M.optic, 0.20, -0.06, -0.76, Math.PI / 2, 0, 0);
+      addMesh(new box(0.028, 0.024, 0.57), M.lens, 0.20, -0.06, -0.48);
+      addMesh(new box(0.078, 0.22, 0.12), M.gunPoly, 0.19, -0.36, -0.22, 0.12);
+      addMesh(new box(0.11, 0.15, 0.44), M.gunPoly, 0.15, -0.23, 0.02);
+      addMesh(new box(0.09, 0.075, 0.48), M.gunPoly, 0.20, -0.14, -0.72);
+      addMesh(new box(0.055, 0.14, 0.12), M.gunSteel, 0.20, -0.30, -0.42);
+      muzzle.position.set(0.20, -0.17, -1.75);
       break;
 
     default:

@@ -108,12 +108,14 @@ export function findNearestNode(graph: NavGraph, position: Vec3): NavNode | null
 /**
  * A* pathfinding from startPos to goalPos over the NavGraph.
  * If targetSite is provided, siteProximity is used as a tie-breaker in the heuristic.
+ * Optional dangerMap adds tactical avoidance cost around recent death/firefight zones.
  */
 export function findPath(
   graph: NavGraph,
   startPos: Vec3,
   goalPos: Vec3,
-  targetSite?: 'A' | 'B'
+  targetSite?: 'A' | 'B',
+  dangerMap?: Map<string, number>,
 ): PathResult {
   const startNode = findNearestNode(graph, startPos);
   const goalNode = findNearestNode(graph, goalPos);
@@ -187,9 +189,11 @@ export function findPath(
       const neighbor = graph.nodes.get(neighborId);
       if (!neighbor) continue;
 
+      const dangerPenalty = dangerMap ? (dangerMap.get(neighborId) ?? 0) : 0;
       const tentativeG =
         (gScore.get(current) ?? Infinity) +
-        distanceVec3(currentNode.position, neighbor.position);
+        distanceVec3(currentNode.position, neighbor.position) +
+        dangerPenalty;
 
       if (tentativeG < (gScore.get(neighborId) ?? Infinity)) {
         cameFrom.set(neighborId, current);
@@ -308,4 +312,28 @@ export function isChokepointAvailable(
   }
 
   return occupant === botId; // Available only if this bot is the occupant
+}
+
+/**
+ * Computes a smooth horizontal separation vector pushing a bot away from nearby teammates
+ * so squads naturally fan out instead of stacking/clipping through doorways.
+ */
+export function computeSeparationVector(
+  botPos: Vec3,
+  allyPositions: Vec3[],
+  minSpacing = 1.6,
+): Vec3 {
+  let sx = 0;
+  let sz = 0;
+  for (const ally of allyPositions) {
+    const dx = botPos.x - ally.x;
+    const dz = botPos.z - ally.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.001 && d < minSpacing) {
+      const weight = (minSpacing - d) / minSpacing;
+      sx += (dx / d) * weight;
+      sz += (dz / d) * weight;
+    }
+  }
+  return { x: sx, y: 0, z: sz };
 }

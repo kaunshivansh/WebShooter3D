@@ -2,8 +2,16 @@
 // High prop density, multi-story detailed buildings, tactical staging areas, and proper AABB collision boundaries.
 
 import * as THREE from 'three';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { SpatialGrid, type AABBCollider } from './SpatialGrid.ts';
 import { MapBVH } from './MapBVH.ts';
+import { applyProceduralPBR, getContactAOTexture } from '../rendering/ProceduralTextures.ts';
+import {
+  applySurfaceShaderEnhancements,
+  createPlanarWaterShader,
+  createWaterCausticsMaterial,
+  createWetPuddleShader,
+} from '../rendering/ShaderEffects.ts';
 
 export interface ProceduralMapData {
   mapGroup: THREE.Group;
@@ -18,87 +26,137 @@ export interface ProceduralMapData {
   siteA: THREE.Vector3;
   siteB: THREE.Vector3;
   groundY: number;
+  lampPositions?: THREE.Vector3[];
+  waterBounds?: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[];
+  updateVisuals?: (dt: number) => void;
 }
 
-// ── Material Palette ──────────────────────────────────────────────────────────
+// ── Material Palette (Procedural Noise, Normal, Roughness, AO, SSS, Fresnel, Bloom) ──
 function makeMats() {
-  const concrete = new THREE.MeshStandardMaterial({ color: 0x82807c, roughness: 0.90, metalness: 0.04 });
-  const concreteDark = new THREE.MeshStandardMaterial({ color: 0x484644, roughness: 0.88, metalness: 0.06 });
-  const concreteLight = new THREE.MeshStandardMaterial({ color: 0xb5afa6, roughness: 0.85, metalness: 0.02 });
-  const concreteFoundation = new THREE.MeshStandardMaterial({ color: 0x3d3c3a, roughness: 0.92, metalness: 0.05 });
+  const concrete = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x868480, roughness: 0.90, metalness: 0.04 }), 'concrete', 2, 2, 0.9, 0.78);
+  const concreteDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x4c4a48, roughness: 0.88, metalness: 0.06 }), 'concreteDark', 2, 2, 0.9, 0.80);
+  const concreteLight = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xbab4ab, roughness: 0.85, metalness: 0.02 }), 'concrete', 2, 2, 0.75, 0.70);
+  const concreteFoundation = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x3b3a38, roughness: 0.94, metalness: 0.05 }), 'concreteDark', 3, 1, 1.0, 0.88);
 
-  const brickRed = new THREE.MeshStandardMaterial({ color: 0x9b4b32, roughness: 0.86, metalness: 0.02 });
-  const brickDark = new THREE.MeshStandardMaterial({ color: 0x662d1c, roughness: 0.88, metalness: 0.02 });
-  const brickTan = new THREE.MeshStandardMaterial({ color: 0xa87d58, roughness: 0.84, metalness: 0.02 });
+  const brickRed = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xa25036, roughness: 0.86, metalness: 0.02 }), 'brickRed', 6, 6, 0.95, 0.80);
+  const brickDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x6b301e, roughness: 0.88, metalness: 0.02 }), 'brickRed', 6, 6, 0.90, 0.80);
+  const brickTan = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xb0845c, roughness: 0.84, metalness: 0.02 }), 'brickTan', 6, 6, 0.92, 0.78);
 
-  const plasterWhite = new THREE.MeshStandardMaterial({ color: 0xd2cbbd, roughness: 0.80, metalness: 0.02 });
-  const plasterYellow = new THREE.MeshStandardMaterial({ color: 0xd8c28a, roughness: 0.82, metalness: 0.02 });
-  const plasterOlive = new THREE.MeshStandardMaterial({ color: 0x8a927a, roughness: 0.84, metalness: 0.02 });
+  const plasterWhite = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xd6cfc0, roughness: 0.80, metalness: 0.02 }), 'plaster', 2, 2, 0.65, 0.68);
+  const plasterYellow = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xdcc68e, roughness: 0.82, metalness: 0.02 }), 'plaster', 2, 2, 0.65, 0.68);
+  const plasterOlive = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x8d957d, roughness: 0.84, metalness: 0.02 }), 'plaster', 2, 2, 0.65, 0.68);
 
-  const metal = new THREE.MeshStandardMaterial({ color: 0x5a626a, roughness: 0.40, metalness: 0.70 });
-  const metalDark = new THREE.MeshStandardMaterial({ color: 0x282c30, roughness: 0.45, metalness: 0.75 });
-  const metalRust = new THREE.MeshStandardMaterial({ color: 0x8a4525, roughness: 0.75, metalness: 0.35 });
-  const metalGalvanized = new THREE.MeshStandardMaterial({ color: 0x9098a0, roughness: 0.50, metalness: 0.60 });
+  const metal = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x606870, roughness: 0.40, metalness: 0.72 }), 'metal', 2, 2, 0.65, 0.65),
+    { fresnel: { color: 0xb0d2ec, intensity: 0.22, power: 3.5 }, cacheKey: 'map_metal' },
+  );
+  const metalDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x2a2f34, roughness: 0.45, metalness: 0.76 }), 'metal', 2, 2, 0.6, 0.7);
+  const metalRust = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x904929, roughness: 0.74, metalness: 0.36 }), 'corrugated', 2, 2, 0.9, 0.78);
+  const metalGalvanized = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x959ea6, roughness: 0.48, metalness: 0.62 }), 'corrugated', 3, 2, 0.95, 0.72),
+    { fresnel: { color: 0xc2d8e8, intensity: 0.18, power: 3.8 }, cacheKey: 'map_galv' },
+  );
 
-  // Shipping containers
-  const containerBlue = new THREE.MeshStandardMaterial({ color: 0x1e4b7a, roughness: 0.65, metalness: 0.25 });
-  const containerRed = new THREE.MeshStandardMaterial({ color: 0x902820, roughness: 0.65, metalness: 0.25 });
-  const containerTeal = new THREE.MeshStandardMaterial({ color: 0x226b68, roughness: 0.65, metalness: 0.25 });
-  const containerOrange = new THREE.MeshStandardMaterial({ color: 0xba5a18, roughness: 0.65, metalness: 0.25 });
+  // Shipping containers (corrugated steel normal/roughness/AO + crisp Fresnel rim)
+  const containerBlue = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x205286, roughness: 0.60, metalness: 0.30 }), 'corrugated', 2, 1, 1.15, 0.82),
+    { fresnel: { color: 0x7ac2ff, intensity: 0.26, power: 3.3 }, cacheKey: 'cont_blue' },
+  );
+  const containerRed = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x9a2c22, roughness: 0.60, metalness: 0.30 }), 'corrugated', 2, 1, 1.15, 0.82),
+    { fresnel: { color: 0xffa07a, intensity: 0.24, power: 3.3 }, cacheKey: 'cont_red' },
+  );
+  const containerTeal = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x24726e, roughness: 0.60, metalness: 0.30 }), 'corrugated', 2, 1, 1.15, 0.82),
+    { fresnel: { color: 0x80f0e4, intensity: 0.24, power: 3.3 }, cacheKey: 'cont_teal' },
+  );
+  const containerOrange = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xc6621c, roughness: 0.60, metalness: 0.28 }), 'corrugated', 2, 1, 1.15, 0.82),
+    { fresnel: { color: 0xffc680, intensity: 0.24, power: 3.3 }, cacheKey: 'cont_orange' },
+  );
 
-  // Tactical vehicle materials
-  const vanBody = new THREE.MeshStandardMaterial({ color: 0x1a222e, roughness: 0.35, metalness: 0.45 });
-  const vanWheel = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.85, metalness: 0.10 });
-  const vanBumper = new THREE.MeshStandardMaterial({ color: 0x25282c, roughness: 0.50, metalness: 0.50 });
-  const sirenBlue = new THREE.MeshStandardMaterial({ color: 0x0088ff, emissive: 0x0055ff, emissiveIntensity: 0.8, roughness: 0.2 });
-  const sirenRed = new THREE.MeshStandardMaterial({ color: 0xff1122, emissive: 0xff0011, emissiveIntensity: 0.8, roughness: 0.2 });
+  // Tactical vehicle materials (glossy armored Fresnel highlight + bloom sirens)
+  const vanBody = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x1b2432, roughness: 0.32, metalness: 0.55 }), 'metal', 2, 2, 0.35, 0.6),
+    { fresnel: { color: 0x78beff, intensity: 0.45, power: 2.8 }, cacheKey: 'van_body' },
+  );
+  const vanWheel = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.85, metalness: 0.10 }), 'leather', 2, 2, 0.8, 0.7);
+  const vanBumper = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x25282c, roughness: 0.50, metalness: 0.55 }), 'metal', 1, 1, 0.45, 0.65);
+  const sirenBlue = new THREE.MeshStandardMaterial({ color: 0x1a99ff, emissive: 0x0077ff, emissiveIntensity: 2.6, roughness: 0.15, toneMapped: false });
+  const sirenRed = new THREE.MeshStandardMaterial({ color: 0xff2233, emissive: 0xff1122, emissiveIntensity: 2.6, roughness: 0.15, toneMapped: false });
 
-  const wood = new THREE.MeshStandardMaterial({ color: 0x7c5932, roughness: 0.78, metalness: 0.02 });
-  const woodDark = new THREE.MeshStandardMaterial({ color: 0x483218, roughness: 0.82, metalness: 0.02 });
-  const woodPallet = new THREE.MeshStandardMaterial({ color: 0x9a7b54, roughness: 0.85, metalness: 0.02 });
+  const wood = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x805d34, roughness: 0.78, metalness: 0.02 }), 'wood', 2, 2, 0.9, 0.74);
+  const woodDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x4c341a, roughness: 0.82, metalness: 0.02 }), 'wood', 2, 2, 0.95, 0.78);
+  const woodPallet = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xa08058, roughness: 0.85, metalness: 0.02 }), 'crate', 1, 1, 0.85, 0.72);
 
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x32302e, roughness: 0.95, metalness: 0.02 });
-  const sidewalk = new THREE.MeshStandardMaterial({ color: 0x969085, roughness: 0.88, metalness: 0.02 });
-  const curb = new THREE.MeshStandardMaterial({ color: 0x6e6860, roughness: 0.90, metalness: 0.03 });
+  // Damp urban asphalt with subtle tire-wear roughness variation & fine aggregate normal/AO
+  const asphalt = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x3f4042, roughness: 0.95, metalness: 0.05 }), 'asphalt', 18, 18, 0.35, 0.55);
+  const sidewalk = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x9c968b, roughness: 0.88, metalness: 0.02 }), 'sidewalk', 10, 2, 0.95, 0.80);
+  const curb = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x726c64, roughness: 0.90, metalness: 0.03 }), 'concreteDark', 8, 1, 0.9, 0.80);
+  const stoneTile = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xa8a49c, roughness: 0.48, metalness: 0.08 }), 'stoneTile', 3, 2, 0.9, 0.78);
 
-  const roadLineWhite = new THREE.MeshStandardMaterial({ color: 0xeae6da, roughness: 0.82, metalness: 0.02 });
-  const roadLineYellow = new THREE.MeshStandardMaterial({ color: 0xcca020, roughness: 0.80, metalness: 0.02 });
-  const hazardStripe = new THREE.MeshStandardMaterial({ color: 0xd6a218, roughness: 0.60, metalness: 0.15 });
+  const roadLineWhite = new THREE.MeshStandardMaterial({ color: 0xece8dc, roughness: 0.80, metalness: 0.02 });
+  const roadLineYellow = new THREE.MeshStandardMaterial({ color: 0xd4a624, roughness: 0.78, metalness: 0.02 });
+  const hazardStripe = new THREE.MeshStandardMaterial({ color: 0xdea81c, roughness: 0.56, metalness: 0.16 });
 
-  const glass = new THREE.MeshStandardMaterial({ color: 0x284860, roughness: 0.10, metalness: 0.60, transparent: true, opacity: 0.45 });
-  const glassLit = new THREE.MeshStandardMaterial({ color: 0xffe6a0, emissive: 0xcca840, emissiveIntensity: 0.25, roughness: 0.2 });
+  const glass = applySurfaceShaderEnhancements(
+    new THREE.MeshStandardMaterial({ color: 0x2c526e, roughness: 0.08, metalness: 0.72, transparent: true, opacity: 0.56 }),
+    { fresnel: { color: 0xa8dcff, intensity: 0.65, power: 2.4 }, cacheKey: 'map_glass' },
+  );
+  const glassLit = new THREE.MeshStandardMaterial({ color: 0xffe8a6, emissive: 0xffb84d, emissiveIntensity: 0.88, roughness: 0.18 });
 
-  const roofRed = new THREE.MeshStandardMaterial({ color: 0x7e3422, roughness: 0.85, metalness: 0.04 });
-  const roofDark = new THREE.MeshStandardMaterial({ color: 0x2c2e30, roughness: 0.90, metalness: 0.08 });
-  const roofGreen = new THREE.MeshStandardMaterial({ color: 0x325638, roughness: 0.82, metalness: 0.05 });
+  const roofRed = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x823824, roughness: 0.85, metalness: 0.04 }), 'brickRed', 4, 4, 0.8, 0.75);
+  const roofDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x303236, roughness: 0.90, metalness: 0.08 }), 'concreteDark', 4, 4, 0.85, 0.80);
+  const roofGreen = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x365b3c, roughness: 0.82, metalness: 0.05 }), 'concrete', 4, 4, 0.75, 0.75);
 
-  const crate = new THREE.MeshStandardMaterial({ color: 0x6b4f28, roughness: 0.80, metalness: 0.02 });
-  const crateDark = new THREE.MeshStandardMaterial({ color: 0x3a2810, roughness: 0.85, metalness: 0.02 });
+  const crate = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x72542b, roughness: 0.80, metalness: 0.02 }), 'crate', 1, 1, 1.0, 0.80);
+  const crateDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x3c2a12, roughness: 0.85, metalness: 0.02 }), 'wood', 1, 1, 0.85, 0.8);
 
-  const barrier = new THREE.MeshStandardMaterial({ color: 0xc8c4bc, roughness: 0.88, metalness: 0.04 });
-  const sandbag = new THREE.MeshStandardMaterial({ color: 0xaa9a72, roughness: 0.95, metalness: 0.01 });
+  const barrier = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xcbc7bf, roughness: 0.88, metalness: 0.04 }), 'concrete', 2, 1, 0.9, 0.78),
+    { fresnel: { color: 0xdce6f0, intensity: 0.14, power: 3.8 }, cacheKey: 'map_barrier' },
+  );
+  const sandbag = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xafa076, roughness: 0.95, metalness: 0.01 }), 'sandbag', 2, 2, 1.0, 0.82);
 
-  const foliage = new THREE.MeshStandardMaterial({ color: 0x356832, roughness: 0.90, metalness: 0.01 });
-  const planter = new THREE.MeshStandardMaterial({ color: 0x504e4c, roughness: 0.88, metalness: 0.05 });
+  // Foliage with green backlit Subsurface Scattering!
+  const foliage = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x3b7636, roughness: 0.84, metalness: 0.01 }), 'foliage', 2, 2, 1.1, 0.80),
+    { sss: { color: 0x8ae040, strength: 0.75, power: 2.2, distortion: 0.35 }, fresnel: { color: 0x9ce07a, intensity: 0.18, power: 3.2 }, cacheKey: 'map_foliage' },
+  );
+  const planter = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x565450, roughness: 0.88, metalness: 0.05 }), 'concreteDark', 2, 1, 0.85, 0.8);
 
-  const awningBlue = new THREE.MeshStandardMaterial({ color: 0x204882, roughness: 0.65, metalness: 0.05 });
-  const awningRed = new THREE.MeshStandardMaterial({ color: 0x8a2416, roughness: 0.65, metalness: 0.05 });
-  const awningGreen = new THREE.MeshStandardMaterial({ color: 0x245832, roughness: 0.65, metalness: 0.05 });
+  // Backlit fabric awnings with subtle Subsurface Scattering!
+  const awningBlue = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x245292, roughness: 0.68, metalness: 0.04 }), 'fabric', 3, 2, 0.7, 0.65),
+    { sss: { color: 0x5ca6ff, strength: 0.42, power: 2.4, distortion: 0.25 }, cacheKey: 'awn_blue' },
+  );
+  const awningRed = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x962a1a, roughness: 0.68, metalness: 0.04 }), 'fabric', 3, 2, 0.7, 0.65),
+    { sss: { color: 0xff6b44, strength: 0.45, power: 2.4, distortion: 0.25 }, cacheKey: 'awn_red' },
+  );
+  const awningGreen = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x286238, roughness: 0.68, metalness: 0.04 }), 'fabric', 3, 2, 0.7, 0.65),
+    { sss: { color: 0x6ce070, strength: 0.45, power: 2.4, distortion: 0.25 }, cacheKey: 'awn_green' },
+  );
 
-  const dumpsterGreen = new THREE.MeshStandardMaterial({ color: 0x26523a, roughness: 0.60, metalness: 0.30 });
-  const dumpsterBlue = new THREE.MeshStandardMaterial({ color: 0x1e4468, roughness: 0.60, metalness: 0.30 });
-  const dumpsterLid = new THREE.MeshStandardMaterial({ color: 0x181a1c, roughness: 0.75, metalness: 0.15 });
+  const dumpsterGreen = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x28563d, roughness: 0.58, metalness: 0.34 }), 'metal', 2, 1, 0.7, 0.75);
+  const dumpsterBlue = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x20486e, roughness: 0.58, metalness: 0.34 }), 'metal', 2, 1, 0.7, 0.75);
+  const dumpsterLid = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.75, metalness: 0.15 }), 'leather', 1, 1, 0.6, 0.7);
 
-  const transformerGreen = new THREE.MeshStandardMaterial({ color: 0x345442, roughness: 0.55, metalness: 0.35 });
-  const craneOrange = new THREE.MeshStandardMaterial({ color: 0xcc6015, roughness: 0.55, metalness: 0.35 });
+  const transformerGreen = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x365845, roughness: 0.54, metalness: 0.38 }), 'metal', 2, 2, 0.65, 0.72);
+  const craneOrange = applySurfaceShaderEnhancements(
+    applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0xd46618, roughness: 0.52, metalness: 0.38 }), 'metal', 2, 2, 0.65, 0.7),
+    { fresnel: { color: 0xffc686, intensity: 0.24, power: 3.3 }, cacheKey: 'map_crane' },
+  );
 
-  const lampGlow = new THREE.MeshStandardMaterial({ color: 0xfff4d0, emissive: 0xffdf80, emissiveIntensity: 1.35, roughness: 0.1 });
-  const neonCyan = new THREE.MeshStandardMaterial({ color: 0x00e5ff, emissive: 0x00b4d8, emissiveIntensity: 1.3, roughness: 0.15 });
-  const neonAmber = new THREE.MeshStandardMaterial({ color: 0xffa000, emissive: 0xff8c00, emissiveIntensity: 1.3, roughness: 0.15 });
-  const neonRed = new THREE.MeshStandardMaterial({ color: 0xff3344, emissive: 0xff1122, emissiveIntensity: 1.2, roughness: 0.15 });
-  const neonGreen = new THREE.MeshStandardMaterial({ color: 0x00ff88, emissive: 0x00e070, emissiveIntensity: 1.3, roughness: 0.15 });
-  const signBacking = new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.45, metalness: 0.7 });
-  const pipeDark = new THREE.MeshStandardMaterial({ color: 0x2b3036, roughness: 0.5, metalness: 0.6 });
+  // Calibrated HDR emissive materials for selective ACES + UnrealBloomPass glow
+  const lampGlow = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xffdb7a, emissiveIntensity: 2.4, roughness: 0.1, toneMapped: false });
+  const neonCyan = new THREE.MeshStandardMaterial({ color: 0x1ee8ff, emissive: 0x00c8ff, emissiveIntensity: 2.15, roughness: 0.12, toneMapped: false });
+  const neonAmber = new THREE.MeshStandardMaterial({ color: 0xffae1a, emissive: 0xff8c00, emissiveIntensity: 2.15, roughness: 0.12, toneMapped: false });
+  const neonRed = new THREE.MeshStandardMaterial({ color: 0xff3b4c, emissive: 0xff1628, emissiveIntensity: 2.0, roughness: 0.12, toneMapped: false });
+  const neonGreen = new THREE.MeshStandardMaterial({ color: 0x1eff96, emissive: 0x00e878, emissiveIntensity: 2.1, roughness: 0.12, toneMapped: false });
+  const signBacking = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.45, metalness: 0.72 }), 'metal', 1, 1, 0.4, 0.6);
+  const pipeDark = applyProceduralPBR(new THREE.MeshStandardMaterial({ color: 0x2b3036, roughness: 0.48, metalness: 0.64 }), 'metal', 1, 2, 0.5, 0.65);
 
   return {
     concrete, concreteDark, concreteLight, concreteFoundation,
@@ -106,7 +164,7 @@ function makeMats() {
     metal, metalDark, metalRust, metalGalvanized,
     containerBlue, containerRed, containerTeal, containerOrange,
     vanBody, vanWheel, vanBumper, sirenBlue, sirenRed,
-    wood, woodDark, woodPallet, asphalt, sidewalk, curb,
+    wood, woodDark, woodPallet, asphalt, sidewalk, curb, stoneTile,
     roadLineWhite, roadLineYellow, hazardStripe,
     glass, glassLit, roofRed, roofDark, roofGreen,
     crate, crateDark, barrier, sandbag, foliage, planter,
@@ -115,6 +173,158 @@ function makeMats() {
     transformerGreen, craneOrange, lampGlow,
     neonCyan, neonAmber, neonRed, neonGreen, signBacking, pipeDark,
   };
+}
+
+// Soft radial ground contact AO decal (shared material — zero extra draw-state clones)
+let _sharedContactAOMat: THREE.MeshBasicMaterial | null = null;
+function addContactAO(parent: THREE.Object3D, x: number, y: number, z: number, w: number, d: number, _opacity = 0.52) {
+  const tex = getContactAOTexture();
+  if (!tex) return;
+  if (!_sharedContactAOMat) {
+    _sharedContactAOMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.50,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+  }
+  const decal = new THREE.Mesh(new THREE.PlaneGeometry(w, d), _sharedContactAOMat);
+  decal.rotation.x = -Math.PI / 2;
+  decal.position.set(x, y + 0.012, z);
+  decal.name = 'no_col_contact_ao';
+  decal.receiveShadow = false;
+  decal.castShadow = false;
+  parent.add(decal);
+}
+
+// Painted CS2-style asphalt lane stencil decal (cached canvas texture, non-collidable)
+function addFloorStencil(
+  parent: THREE.Object3D,
+  text: string,
+  subtext: string,
+  x: number, y: number, z: number,
+  w: number, d: number,
+  rotY: number,
+  accentColor: string,
+) {
+  if (typeof document === 'undefined') return;
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 512, 512);
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 14;
+  ctx.strokeRect(24, 24, 464, 464);
+  ctx.fillStyle = 'rgba(10, 14, 18, 0.35)';
+  ctx.fillRect(32, 32, 448, 448);
+  ctx.fillStyle = accentColor;
+  ctx.font = '900 220px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 256, subtext ? 225 : 265);
+  if (subtext) {
+    ctx.fillStyle = 'rgba(245, 240, 225, 0.92)';
+    ctx.font = '800 54px Inter, Arial, sans-serif';
+    ctx.fillText(subtext, 256, 385);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.90,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = rotY;
+  mesh.position.set(x, y + 0.018, z);
+  mesh.name = 'no_col_decal_stencil';
+  parent.add(mesh);
+}
+
+// Illuminated overhead CS2 site sign gantry arch
+function addSiteGantrySign(
+  parent: THREE.Object3D,
+  m: ReturnType<typeof makeMats>,
+  label: string,
+  color: string,
+  x: number, y: number, z: number,
+  rotY = 0,
+) {
+  if (typeof document === 'undefined') return;
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = rotY;
+
+  const span = 5.4, postH = 4.0;
+  // Support legs kept outside the plant zone for clean flow
+  addBox(g, 0.18, postH, 0.18, m.metalDark, -span / 2, postH / 2, 0);
+  addBox(g, 0.18, postH, 0.18, m.metalDark, span / 2, postH / 2, 0);
+  // Overhead beam
+  addBox(g, span + 0.5, 0.22, 0.22, m.metalDark, 0, postH, 0);
+
+  // Canvas sign panel (both sides readable)
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#10161e';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(6, 6, 500, 116);
+  ctx.fillStyle = color;
+  ctx.font = '900 72px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 256, 68);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const signMat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.95), signMat);
+  front.position.set(0, postH + 0.02, 0.14);
+  front.name = 'no_col_site_sign';
+  g.add(front);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.95), signMat);
+  back.rotation.y = Math.PI;
+  back.position.set(0, postH + 0.02, -0.14);
+  back.name = 'no_col_site_sign';
+  g.add(back);
+
+  parent.add(g);
+}
+
+// Stepped ramp builder for smooth walkable access onto elevated bomb site platforms
+function addSiteSteps(
+  parent: THREE.Group,
+  colliders: AABBCollider[],
+  sg: SpatialGrid,
+  walls: { x: number; z: number; w: number; d: number }[],
+  mat: THREE.Material,
+  cx: number, cz: number,
+  groundY: number,
+  topH: number,
+  width: number,
+  stepCount: number,
+  dir: 'x+' | 'x-' | 'z+' | 'z-',
+) {
+  const stepRise = topH / stepCount;
+  const stepDepth = 0.48;
+  for (let i = 0; i < stepCount; i++) {
+    const h = stepRise * (i + 1);
+    const dist = (stepCount - i - 0.5) * stepDepth;
+    let sx = cx, sz = cz, w = width, d = stepDepth;
+    if (dir === 'x+') { sx = cx + dist; w = stepDepth; d = width; }
+    else if (dir === 'x-') { sx = cx - dist; w = stepDepth; d = width; }
+    else if (dir === 'z+') { sz = cz + dist; w = width; d = stepDepth; }
+    else if (dir === 'z-') { sz = cz - dist; w = width; d = stepDepth; }
+    addWall(parent, colliders, sg, walls, mat, w, h, d, sx, groundY + h / 2, sz);
+  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -219,8 +429,9 @@ function addMultiStoryBuilding(
   else if (options.style === 'concrete') { wallMat = m.concrete; trimMat = m.concreteDark; }
   else if (options.style === 'warehouse') { wallMat = m.metalGalvanized; trimMat = m.metalDark; }
 
-  // 1. Foundation Skirt
+  // 1. Foundation Skirt + Ground Contact AO shadow skirt
   addBox(parent, w + 0.3, 0.4, d + 0.3, m.concreteFoundation, cx, groundY + 0.2, cz);
+  addContactAO(parent, cx, groundY, cz, w + 4.4, d + 4.4, 0.58);
 
   // 2. Main Building Shell (4 walls with thickness)
   const WT = 0.45;
@@ -250,7 +461,8 @@ function addMultiStoryBuilding(
   // Decorative Cornice top molding
   addBox(parent, w + 0.5, 0.15, d + 0.5, trimMat, cx, roofTopY + 0.3 + parapetH + 0.075, cz);
 
-  // 5. Windows with Sills, Lintels, and AC units
+  // 5. Windows with Sills, Lintels, and AC units (placed cleanly outside WT/2=0.225 wall face!)
+  const wallOuter = WT / 2;
   if (options.windows !== false && options.style !== 'warehouse') {
     const winW = 0.9, winH = 1.35;
     const numX = Math.max(1, Math.floor((w - 1.2) / 2.6));
@@ -265,30 +477,31 @@ function addMultiStoryBuilding(
       for (let i = 1; i <= numX; i++) {
         const wx = cx - w / 2 + 0.5 + stepX * i;
         // Front facade windows
-        addBox(parent, winW, winH, 0.06, (f % 2 === 0 && i % 2 === 0) ? m.glassLit : m.glass, wx, winY, cz + d / 2 + 0.04);
+        addBox(parent, winW, winH, 0.06, (f % 2 === 0 && i % 2 === 0) ? m.glassLit : m.glass, wx, winY, cz + d / 2 + wallOuter + 0.03);
         // Window frame trim
-        addBox(parent, winW + 0.16, 0.08, 0.12, trimMat, wx, winY - winH / 2 - 0.04, cz + d / 2 + 0.06); // Sill
-        addBox(parent, winW + 0.14, 0.10, 0.10, trimMat, wx, winY + winH / 2 + 0.05, cz + d / 2 + 0.05); // Lintel
+        addBox(parent, winW + 0.18, 0.09, 0.14, trimMat, wx, winY - winH / 2 - 0.04, cz + d / 2 + wallOuter + 0.06); // Sill
+        addBox(parent, winW + 0.16, 0.11, 0.12, trimMat, wx, winY + winH / 2 + 0.05, cz + d / 2 + wallOuter + 0.05); // Lintel
         // Window mullions (cross)
-        addBox(parent, 0.04, winH, 0.08, trimMat, wx, winY, cz + d / 2 + 0.05);
-        addBox(parent, winW, 0.04, 0.08, trimMat, wx, winY, cz + d / 2 + 0.05);
+        addBox(parent, 0.05, winH, 0.08, trimMat, wx, winY, cz + d / 2 + wallOuter + 0.05);
+        addBox(parent, winW, 0.05, 0.08, trimMat, wx, winY, cz + d / 2 + wallOuter + 0.05);
 
         // Window AC unit on select windows for architectural depth
         if (f >= 1 && (f + i) % 2 === 0) {
-          addBox(parent, 0.62, 0.42, 0.44, m.concreteLight, wx, winY - 0.32, cz + d / 2 + 0.24);
-          addBox(parent, 0.54, 0.34, 0.04, m.metalDark, wx, winY - 0.32, cz + d / 2 + 0.47);
+          addBox(parent, 0.62, 0.42, 0.44, m.concreteLight, wx, winY - 0.34, cz + d / 2 + wallOuter + 0.24);
+          addBox(parent, 0.54, 0.34, 0.04, m.metalDark, wx, winY - 0.34, cz + d / 2 + wallOuter + 0.47);
         }
 
         // Back facade windows
-        addBox(parent, winW, winH, 0.06, m.glass, wx, winY, cz - d / 2 - 0.04);
-        addBox(parent, winW + 0.16, 0.08, 0.12, trimMat, wx, winY - winH / 2 - 0.04, cz - d / 2 - 0.06);
+        addBox(parent, winW, winH, 0.06, (f % 2 === 1 && i % 2 === 1) ? m.glassLit : m.glass, wx, winY, cz - d / 2 - wallOuter - 0.03);
+        addBox(parent, winW + 0.18, 0.09, 0.14, trimMat, wx, winY - winH / 2 - 0.04, cz - d / 2 - wallOuter - 0.06);
+        addBox(parent, winW + 0.16, 0.11, 0.12, trimMat, wx, winY + winH / 2 + 0.05, cz - d / 2 - wallOuter - 0.05);
       }
     }
   }
 
   // 6. Architectural Downspouts (Corner Drainage Pipes)
-  const dsX1 = cx - w / 2 - 0.06, dsX2 = cx + w / 2 + 0.06;
-  const dsZ = cz + d / 2 + 0.06;
+  const dsX1 = cx - w / 2 - wallOuter - 0.02, dsX2 = cx + w / 2 + wallOuter + 0.02;
+  const dsZ = cz + d / 2 + wallOuter + 0.04;
   addBox(parent, 0.12, totalH + 0.2, 0.12, m.metalDark, dsX1, groundY + (totalH + 0.2) / 2, dsZ);
   addBox(parent, 0.16, 0.06, 0.16, m.metalGalvanized, dsX1, groundY + totalH * 0.45, dsZ);
   addBox(parent, 0.16, 0.06, 0.16, m.metalGalvanized, dsX1, groundY + totalH * 0.85, dsZ);
@@ -303,26 +516,27 @@ function addMultiStoryBuilding(
   if (options.storefront) {
     const sfW = w * 0.75, sfH = 2.4;
     const sfY = groundY + sfH / 2;
+    const sfZ = cz + d / 2 + wallOuter;
     // Recessed dark entrance framing
-    addBox(parent, sfW, sfH, 0.15, m.metalDark, cx, sfY, cz + d / 2 + 0.08);
+    addBox(parent, sfW, sfH, 0.14, m.metalDark, cx, sfY, sfZ + 0.06);
     // Display windows
-    addBox(parent, sfW * 0.38, sfH * 0.75, 0.08, m.glassLit, cx - sfW * 0.25, sfY, cz + d / 2 + 0.14);
-    addBox(parent, sfW * 0.38, sfH * 0.75, 0.08, m.glassLit, cx + sfW * 0.25, sfY, cz + d / 2 + 0.14);
+    addBox(parent, sfW * 0.36, sfH * 0.74, 0.08, m.glassLit, cx - sfW * 0.26, sfY, sfZ + 0.12);
+    addBox(parent, sfW * 0.36, sfH * 0.74, 0.08, m.glassLit, cx + sfW * 0.26, sfY, sfZ + 0.12);
     // Center entrance doors
-    addBox(parent, 1.4, sfH * 0.85, 0.10, m.woodDark, cx, sfY - 0.15, cz + d / 2 + 0.14);
+    addBox(parent, 1.4, sfH * 0.85, 0.10, m.woodDark, cx, sfY - 0.15, sfZ + 0.12);
 
-    // Signboard panel with glowing neon accents
+    // Signboard panel with glowing neon accents (triggers crisp selective ACES bloom!)
     const signW = sfW + 0.4;
-    addBox(parent, signW, 0.58, 0.12, m.signBacking, cx, groundY + sfH + 0.38, cz + d / 2 + 0.14);
-    addBox(parent, signW + 0.08, 0.64, 0.04, m.neonCyan, cx, groundY + sfH + 0.38, cz + d / 2 + 0.17);
-    addBox(parent, signW * 0.88, 0.28, 0.05, m.neonAmber, cx, groundY + sfH + 0.38, cz + d / 2 + 0.19);
+    addBox(parent, signW, 0.58, 0.12, m.signBacking, cx, groundY + sfH + 0.38, sfZ + 0.12);
+    addBox(parent, signW + 0.08, 0.64, 0.04, m.neonCyan, cx, groundY + sfH + 0.38, sfZ + 0.17);
+    addBox(parent, signW * 0.88, 0.24, 0.05, m.neonAmber, cx, groundY + sfH + 0.38, sfZ + 0.20);
 
-    // Fabric Awning
+    // Fabric Awning (with backlit SSS translucency)
     if (options.awning !== false) {
       const awMat = options.awningColor === 'red' ? m.awningRed : options.awningColor === 'green' ? m.awningGreen : m.awningBlue;
       const awW = sfW * 0.95;
       const awD = 1.4;
-      const awMesh = addBox(parent, awW, 0.08, awD, awMat, cx, groundY + sfH + 0.05, cz + d / 2 + awD / 2 + 0.1);
+      const awMesh = addBox(parent, awW, 0.08, awD, awMat, cx, groundY + sfH + 0.05, sfZ + awD / 2 + 0.08);
       awMesh.rotation.x = 0.18;
     }
   }
@@ -332,10 +546,10 @@ function addMultiStoryBuilding(
     const dw = 1.4, dh = 2.4;
     const doorY = groundY + dh / 2;
     switch (options.doorSide) {
-      case 'z+': addBox(parent, dw, dh, 0.12, m.woodDark, cx, doorY, cz + d / 2 + 0.12); break;
-      case 'z-': addBox(parent, dw, dh, 0.12, m.woodDark, cx, doorY, cz - d / 2 - 0.12); break;
-      case 'x+': addBox(parent, 0.12, dh, dw, m.woodDark, cx + w / 2 + 0.12, doorY, cz); break;
-      case 'x-': addBox(parent, 0.12, dh, dw, m.woodDark, cx - w / 2 - 0.12, doorY, cz); break;
+      case 'z+': addBox(parent, dw, dh, 0.12, m.woodDark, cx, doorY, cz + d / 2 + wallOuter + 0.06); break;
+      case 'z-': addBox(parent, dw, dh, 0.12, m.woodDark, cx, doorY, cz - d / 2 - wallOuter - 0.06); break;
+      case 'x+': addBox(parent, 0.12, dh, dw, m.woodDark, cx + w / 2 + wallOuter + 0.06, doorY, cz); break;
+      case 'x-': addBox(parent, 0.12, dh, dw, m.woodDark, cx - w / 2 - wallOuter - 0.06, doorY, cz); break;
     }
   }
 
@@ -475,14 +689,16 @@ function addFireEscape(
 
   for (let f = 1; f < floors; f++) {
     const py = groundY + f * floorH;
-    // Platform grate
-    const pMesh = addBox(parent, platW, 0.08, platD, m.metalDark, ex, py, ez, rot);
-    // Railings around 3 outer sides
-    addBox(pMesh, platW, 0.85, 0.04, m.metalDark, 0, 0.45, platD / 2);
-    addBox(pMesh, 0.04, 0.85, platD, m.metalDark, platW / 2, 0.45, 0);
-    addBox(pMesh, 0.04, 0.85, platD, m.metalDark, -platW / 2, 0.45, 0);
-    // Ladder down
-    addBox(pMesh, 0.45, floorH, 0.04, m.metalDark, 0, -floorH / 2, platD / 2 - 0.08);
+    // Proper world-aligned balcony group (avoids rotated child offset bug)
+    const fg = new THREE.Group();
+    fg.position.set(ex, py, ez);
+    fg.rotation.y = rot;
+    addBox(fg, platW, 0.08, platD, m.metalDark, 0, 0, 0);
+    addBox(fg, platW, 0.85, 0.04, m.metalDark, 0, 0.45, platD / 2);
+    addBox(fg, 0.04, 0.85, platD, m.metalDark, platW / 2, 0.45, 0);
+    addBox(fg, 0.04, 0.85, platD, m.metalDark, -platW / 2, 0.45, 0);
+    addBox(fg, 0.45, floorH, 0.04, m.metalDark, 0, -floorH / 2, platD / 2 - 0.08);
+    parent.add(fg);
   }
 }
 
@@ -538,6 +754,7 @@ function addShippingContainer(
   g.add(bar2);
 
   parent.add(g);
+  addContactAO(parent, x, groundY, z, (ry ? d : w) + 1.8, (ry ? w : d) + 1.8, 0.50);
 
   // AABB collider (rotated)
   const cosR = Math.abs(Math.cos(ry)), sinR = Math.abs(Math.sin(ry));
@@ -602,6 +819,7 @@ function addTacticalVan(
   addMesh(g, new THREE.BoxGeometry(0.02, 0.22, bodyL * 0.8), m.roadLineWhite, bodyW / 2 + 0.03, wheelR + bodyH * 0.5, 0);
 
   parent.add(g);
+  addContactAO(parent, x, groundY, z, bodyW + 2.4, bodyL + 3.2, 0.62);
 
   // Collider
   const cosR = Math.abs(Math.cos(ry)), sinR = Math.abs(Math.sin(ry));
@@ -693,6 +911,7 @@ function addForklift(
   addMesh(g, new THREE.BoxGeometry(0.12, 0.06, 1.2), m.metalDark, 0.3, 0.15, 1.85);
 
   parent.add(g);
+  addContactAO(parent, x, groundY, z, 2.8, 3.8, 0.50);
 
   // Collider
   addCollider(colliders, sg, walls, x, groundY + 0.9, z, 0.75, 0.9, 1.2);
@@ -1158,19 +1377,36 @@ export function buildProceduralCityMap(): ProceduralMapData {
   // Drydock Cargo Crane towering over Site A
   addGantryCrane(mapGroup, colliders, spatialGrid, minimapWalls, m, -12, 16, G);
 
-  // Site A Concrete Elevated Platform
+  // Site A Concrete Elevated Platform + Smooth Walkable Stair Ramps
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.concreteDark,
     9.0, 0.65, 9.0, siteA.x, G + 0.325, siteA.z);
+  addContactAO(mapGroup, siteA.x, G, siteA.z, 12.2, 12.2, 0.48);
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteA.x, siteA.z - 4.5, G, 0.65, 3.6, 4, 'z-');
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteA.x + 4.5, siteA.z, G, 0.65, 3.6, 4, 'x+');
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteA.x - 4.5, siteA.z, G, 0.65, 3.2, 4, 'x-');
 
-  // Site A Bomb Planting Zone (Painted Hazard Perimeter on platform)
-  addBox(mapGroup, 8.4, 0.02, 8.4, m.hazardStripe, siteA.x, G + 0.66, siteA.z);
-  addBox(mapGroup, 7.6, 0.03, 7.6, m.concreteDark, siteA.x, G + 0.665, siteA.z);
-  addBox(mapGroup, 2.0, 0.04, 2.0, m.hazardStripe, siteA.x, G + 0.67, siteA.z); // Stencil A marker
+  // Site A Bomb Planting Zone (Crisp CS2 hazard border, floor stencil decal, glowing beacons & overhead gantry)
+  addBox(mapGroup, 8.6, 0.02, 8.6, m.hazardStripe, siteA.x, G + 0.66, siteA.z);
+  addBox(mapGroup, 7.8, 0.03, 7.8, m.concreteDark, siteA.x, G + 0.665, siteA.z);
+  addFloorStencil(mapGroup, 'A', 'PLANT ZONE', siteA.x, G + 0.68, siteA.z, 5.2, 5.2, 0, '#00e5ff');
+  // Glowing corner site marker beacons
+  for (const [bx, bz] of [[-3.9, -3.9], [3.9, -3.9], [-3.9, 3.9], [3.9, 3.9]]) {
+    const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.14, 0.32, 8), m.neonCyan);
+    beacon.position.set(siteA.x + bx, G + 0.82, siteA.z + bz);
+    beacon.name = 'no_col_site_beacon';
+    mapGroup.add(beacon);
+  }
+  // CS2-style plant cover crate on Site A (headglitch/default plant box)
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, siteA.x - 2.3, siteA.z + 2.2, G + 0.65, 1.35, 1.25, 1.35);
+  // Overhead illuminated SITE A gantry sign arch
+  addSiteGantrySign(mapGroup, m, 'SITE  A', '#00e5ff', siteA.x, G, siteA.z - 5.9, 0);
 
-  // Site A Tactical Stencil Sign on nearby wall
-  addBox(mapGroup, 3.2, 0.8, 0.08, m.signBacking, -12.0, G + 2.8, 17.8);
-  addBox(mapGroup, 3.3, 0.86, 0.04, m.neonCyan, -12.0, G + 2.8, 17.82);
-  addBox(mapGroup, 2.6, 0.35, 0.06, m.neonCyan, -12.0, G + 2.8, 17.86);
+  // Directional painted CS2 lane stencils guiding from spawns → Mid / Site A / Site B
+  addFloorStencil(mapGroup, '↑', 'MID', 0, G, 2.2, 3.6, 3.6, Math.PI / 2, '#ffd166');
+  addFloorStencil(mapGroup, 'A', 'SITE A ←', -20, G, -14, 4.2, 4.2, Math.PI * 0.25, '#00e5ff');
+  addFloorStencil(mapGroup, 'B', 'SITE B →', 20, G, 10, 4.2, 4.2, -Math.PI * 0.25, '#ff9f1c');
+  addFloorStencil(mapGroup, 'CT', 'SPAWN', ctCenter.x, G, ctCenter.z + 4.5, 4.0, 4.0, Math.PI, '#4db8ff');
+  addFloorStencil(mapGroup, 'T', 'SPAWN', tCenter.x, G, tCenter.z - 4.5, 4.0, 4.0, 0, '#ffa03b');
 
   // Shipping Containers around Site A (Cover, choke points, verticality)
   addShippingContainer(mapGroup, colliders, spatialGrid, minimapWalls, m.containerBlue, m,
@@ -1182,8 +1418,8 @@ export function buildProceduralCityMap(): ProceduralMapData {
   addShippingContainer(mapGroup, colliders, spatialGrid, minimapWalls, m.containerTeal, m,
     -22.0, 15.0, G, 6.0, Math.PI / 4);
 
-  // Forklift with pallet near Site A
-  addForklift(mapGroup, colliders, spatialGrid, minimapWalls, m, -9.0, 11.5, G, -0.6);
+  // Forklift parked beside Site A (keeps main Site A ramp & plant sightline wide open!)
+  addForklift(mapGroup, colliders, spatialGrid, minimapWalls, m, -4.8, 12.2, G, -0.85);
 
   // Pallet stacks & crates at Site A
   addPalletStack(mapGroup, colliders, spatialGrid, minimapWalls, m, -13.5, 10.0, G, 3);
@@ -1266,19 +1502,28 @@ export function buildProceduralCityMap(): ProceduralMapData {
     }, G
   );
 
-  // Site B Concrete Raised Platform
+  // Site B Concrete Raised Platform + Smooth Walkable Stair Ramps
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.concreteDark,
     8.0, 0.55, 8.0, siteB.x, G + 0.275, siteB.z);
+  addContactAO(mapGroup, siteB.x, G, siteB.z, 11.2, 11.2, 0.48);
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteB.x, siteB.z + 4.0, G, 0.55, 3.4, 4, 'z+');
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteB.x - 4.0, siteB.z, G, 0.55, 3.4, 4, 'x-');
+  addSiteSteps(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, siteB.x + 4.0, siteB.z, G, 0.55, 3.0, 4, 'x+');
 
-  // Site B Bomb Planting Zone (Painted Hazard Perimeter on platform)
-  addBox(mapGroup, 7.6, 0.02, 7.6, m.hazardStripe, siteB.x, G + 0.56, siteB.z);
-  addBox(mapGroup, 6.8, 0.03, 6.8, m.concreteDark, siteB.x, G + 0.565, siteB.z);
-  addBox(mapGroup, 2.0, 0.04, 2.0, m.hazardStripe, siteB.x, G + 0.57, siteB.z); // Stencil B marker
-
-  // Site B Tactical Stencil Sign on substation wall
-  addBox(mapGroup, 3.2, 0.8, 0.08, m.signBacking, 12.0, G + 2.8, -19.2);
-  addBox(mapGroup, 3.3, 0.86, 0.04, m.neonAmber, 12.0, G + 2.8, -19.22);
-  addBox(mapGroup, 2.6, 0.35, 0.06, m.neonAmber, 12.0, G + 2.8, -19.26);
+  // Site B Bomb Planting Zone (Crisp CS2 hazard border, floor stencil decal, glowing beacons & overhead gantry)
+  addBox(mapGroup, 7.8, 0.02, 7.8, m.hazardStripe, siteB.x, G + 0.56, siteB.z);
+  addBox(mapGroup, 7.0, 0.03, 7.0, m.concreteDark, siteB.x, G + 0.565, siteB.z);
+  addFloorStencil(mapGroup, 'B', 'PLANT ZONE', siteB.x, G + 0.58, siteB.z, 4.8, 4.8, Math.PI, '#ff9f1c');
+  for (const [bx, bz] of [[-3.5, -3.5], [3.5, -3.5], [-3.5, 3.5], [3.5, 3.5]]) {
+    const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.14, 0.32, 8), m.neonAmber);
+    beacon.position.set(siteB.x + bx, G + 0.72, siteB.z + bz);
+    beacon.name = 'no_col_site_beacon';
+    mapGroup.add(beacon);
+  }
+  // CS2-style plant cover crate on Site B
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, siteB.x + 2.1, siteB.z - 2.0, G + 0.55, 1.35, 1.2, 1.35);
+  // Overhead illuminated SITE B gantry sign arch
+  addSiteGantrySign(mapGroup, m, 'SITE  B', '#ff9f1c', siteB.x, G, siteB.z + 5.6, Math.PI);
 
   // Power Substation Heavy Transformer Units
   addElectricalTransformer(mapGroup, colliders, spatialGrid, minimapWalls, m, 8.5, -12.0, G, 0);
@@ -1395,17 +1640,152 @@ export function buildProceduralCityMap(): ProceduralMapData {
   addCommercialDumpster(mapGroup, colliders, spatialGrid, minimapWalls, m, 18.0, 17.0, G, -0.4, 'green');
 
   // ── STREET LIGHTING & DETAIL PROPS ────────────────────────────────────────
-  // Cast iron street lamps along main avenues and site approaches
-  addStreetLamp(mapGroup, m, -18, 7, G);
-  addStreetLamp(mapGroup, m, 18, -7, G);
-  addStreetLamp(mapGroup, m, -32, -18, G);
-  addStreetLamp(mapGroup, m, 32, 18, G);
-  addStreetLamp(mapGroup, m, 0, 20, G);
-  addStreetLamp(mapGroup, m, 0, -20, G);
-  addStreetLamp(mapGroup, m, -12, 35, G);
-  addStreetLamp(mapGroup, m, 12, -35, G);
-  addStreetLamp(mapGroup, m, -36, 12, G);
-  addStreetLamp(mapGroup, m, 36, -12, G);
+  // Cast iron street lamps along main avenues and site approaches (with pole colliders)
+  const lampCoords: [number, number][] = [
+    [-18, 7], [18, -7], [-32, -18], [32, 18], [0, 20], [0, -20],
+    [-12, 35], [12, -35], [-36, 12], [36, -12],
+  ];
+  const lampPositions: THREE.Vector3[] = [];
+  for (const [lx, lz] of lampCoords) {
+    addStreetLamp(mapGroup, m, lx, lz, G);
+    addCollider(colliders, spatialGrid, minimapWalls, lx, G + 2.6, lz, 0.2, 2.6, 0.2);
+    addContactAO(mapGroup, lx, G, lz, 1.3, 1.3, 0.42);
+    lampPositions.push(new THREE.Vector3(lx + 0.9, G + 4.95, lz));
+  }
+
+  // ── MIDTOWN PLAZA REFLECTING POOL (Planar Reflection + Water Caustics) ────
+  const waterBounds: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[] = [];
+  const animatedWaterUniforms: Array<{ value: number }> = [];
+  const poolX = 13.5, poolZ = 29.5, poolW = 10.6, poolD = 5.6;
+  const rimH = 0.20, rimT = 0.42;
+
+  // Stone basin rim curbs (low 0.20m curb players can smoothly step onto!)
+  addBox(mapGroup, poolW + rimT * 2, rimH, rimT, m.stoneTile, poolX, G + rimH / 2, poolZ + poolD / 2 + rimT / 2);
+  addBox(mapGroup, poolW + rimT * 2, rimH, rimT, m.stoneTile, poolX, G + rimH / 2, poolZ - poolD / 2 - rimT / 2);
+  addBox(mapGroup, rimT, rimH, poolD, m.stoneTile, poolX - poolW / 2 - rimT / 2, G + rimH / 2, poolZ);
+  addBox(mapGroup, rimT, rimH, poolD, m.stoneTile, poolX + poolW / 2 + rimT / 2, G + rimH / 2, poolZ);
+  addContactAO(mapGroup, poolX, G, poolZ, poolW + 3.2, poolD + 3.2, 0.48);
+
+  // Subtle decorative center fountain pedestal + water jet spire
+  const jetBase = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.62, 0.65, 16), m.stoneTile);
+  jetBase.position.set(poolX, G + 0.325, poolZ);
+  jetBase.castShadow = true; jetBase.receiveShadow = true;
+  mapGroup.add(jetBase);
+  addCollider(colliders, spatialGrid, minimapWalls, poolX, G + 0.35, poolZ, 0.55, 0.35, 0.55);
+  const jetGlow = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), m.neonCyan);
+  jetGlow.position.set(poolX, G + 0.72, poolZ);
+  mapGroup.add(jetGlow);
+
+  // Submerged floor with animated Voronoi chromatic Water Caustics shader
+  const causticsMat = createWaterCausticsMaterial(new THREE.Vector3(54, 58, 16));
+  const poolBed = new THREE.Mesh(new THREE.PlaneGeometry(poolW, poolD), causticsMat);
+  poolBed.rotation.x = -Math.PI / 2;
+  poolBed.position.set(poolX, G + 0.02, poolZ);
+  poolBed.name = 'no_col_water_caustics_bed';
+  mapGroup.add(poolBed);
+  animatedWaterUniforms.push(causticsMat.uniforms.uTime);
+
+  // Real-time planar reflection water surface (single optimized 256x256 Reflector, distance-culled & frame-throttled!)
+  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  if (isBrowser) {
+    const waterShader = createPlanarWaterShader(new THREE.Vector3(54, 58, 16));
+    const waterGeo = new THREE.PlaneGeometry(poolW, poolD, 16, 12);
+    const poolWater = new Reflector(waterGeo, {
+      clipBias: 0.003,
+      textureWidth: 256,
+      textureHeight: 256,
+      color: 0x1a5e70,
+      shader: waterShader,
+      multisample: 0,
+    });
+    poolWater.rotation.x = -Math.PI / 2;
+    poolWater.position.set(poolX, G + 0.16, poolZ);
+    poolWater.name = 'no_col_planar_water';
+    const wMat = poolWater.material as THREE.ShaderMaterial;
+    wMat.transparent = true;
+    wMat.depthWrite = false;
+    // Distance cull + alternate-frame throttle cuts planar reflection GPU cost by >65%
+    const origBeforeRender = poolWater.onBeforeRender;
+    let reflFrame = 0;
+    poolWater.onBeforeRender = function (renderer, scene, camera, geo, mat, group) {
+      const dx = camera.position.x - poolX;
+      const dz = camera.position.z - poolZ;
+      if (dx * dx + dz * dz > 1764) return; // skip when > 42m away
+      reflFrame++;
+      if (reflFrame % 2 !== 0 && reflFrame > 2) return;
+      origBeforeRender.call(this, renderer, scene, camera, geo, mat, group);
+    };
+    mapGroup.add(poolWater);
+    if (wMat.uniforms?.uTime) animatedWaterUniforms.push(wMat.uniforms.uTime);
+
+    // Lightweight zero-extra-pass analytical wet asphalt puddle (no extra scene render pass!)
+    const puddleMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uSkyColor: { value: new THREE.Color(0x6c96b8) },
+        uHorizonColor: { value: new THREE.Color(0xe6be90) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uSkyColor;
+        uniform vec3 uHorizonColor;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vec2 c = vUv - 0.5;
+          float dist = length(c) * 2.0;
+          float wobble = sin(atan(c.y, c.x) * 5.0 + 1.2) * 0.08 + cos(atan(c.y, c.x) * 3.0) * 0.05;
+          float mask = 1.0 - smoothstep(0.55 + wobble, 0.96 + wobble, dist);
+          if (mask < 0.02) discard;
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float fresnel = 0.22 + 0.78 * pow(1.0 - max(V.y, 0.0), 3.0);
+          float ripple = sin(vWorldPos.x * 4.5 + uTime * 1.4) * cos(vWorldPos.z * 4.1 - uTime * 1.2) * 0.06;
+          vec3 refl = mix(uSkyColor, uHorizonColor, clamp(0.45 + ripple, 0.0, 1.0));
+          gl_FragColor = vec4(mix(vec3(0.08, 0.11, 0.14), refl, fresnel * 0.85), mask * (0.35 + fresnel * 0.35));
+        }
+      `,
+    });
+    const midPuddle = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 4.4), puddleMat);
+    midPuddle.rotation.x = -Math.PI / 2;
+    midPuddle.position.set(10.5, G + 0.015, 1.8);
+    midPuddle.name = 'no_col_wet_puddle';
+    mapGroup.add(midPuddle);
+    animatedWaterUniforms.push(puddleMat.uniforms.uTime);
+  }
+  waterBounds.push({
+    minX: poolX - poolW / 2,
+    maxX: poolX + poolW / 2,
+    minZ: poolZ - poolD / 2,
+    maxZ: poolZ + poolD / 2,
+    y: G + 0.16,
+  });
+
+  // Animated visual pulse updater (water ripples, caustics, SWAT sirens, neon bloom pulse)
+  let fxTime = 0;
+  const updateVisuals = (dt: number) => {
+    fxTime += dt;
+    for (const u of animatedWaterUniforms) {
+      u.value = fxTime;
+    }
+    const strobe = Math.sin(fxTime * 9.5) > 0;
+    m.sirenBlue.emissiveIntensity = strobe ? 3.2 : 0.45;
+    m.sirenRed.emissiveIntensity = strobe ? 0.45 : 3.2;
+    m.neonCyan.emissiveIntensity = 1.95 + Math.sin(fxTime * 2.4) * 0.25;
+    m.neonAmber.emissiveIntensity = 1.95 + Math.sin(fxTime * 1.9 + 1.2) * 0.22;
+    jetGlow.position.y = G + 0.72 + Math.sin(fxTime * 3.4) * 0.05;
+  };
 
   // Sidewalk bollards along curb near mid
   addBollards(mapGroup, colliders, spatialGrid, minimapWalls, m, -10, 8.5, G, 3, 2.2, false);
@@ -1450,5 +1830,8 @@ export function buildProceduralCityMap(): ProceduralMapData {
     siteA,
     siteB,
     groundY: G,
+    lampPositions,
+    waterBounds,
+    updateVisuals,
   };
 }

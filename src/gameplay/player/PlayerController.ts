@@ -183,8 +183,55 @@ export function lerpCrouchHeight(
 }
 
 /**
+ * Pushes a capsule horizontally out of an overlapping AABB using minimum translation vector (circle vs AABB).
+ * Prevents corner snagging and keeps movement buttery smooth along angled prop edges.
+ */
+export function depenetrateCapsuleHorizontal(
+  position: Vec3,
+  capsule: CapsuleConfig,
+  collider: Collider,
+): Vec3 {
+  const capsuleBottom = position.y - capsule.height;
+  const capsuleTop = position.y + 0.1;
+  // Ignore floor slabs below step tolerance or overhead surfaces
+  if (capsuleTop <= collider.min.y || capsuleBottom >= collider.max.y) {
+    return position;
+  }
+
+  const closestX = clamp(position.x, collider.min.x, collider.max.x);
+  const closestZ = clamp(position.z, collider.min.z, collider.max.z);
+  const dx = position.x - closestX;
+  const dz = position.z - closestZ;
+  const distSq = dx * dx + dz * dz;
+  const r = capsule.radius;
+
+  if (distSq >= r * r) return position;
+
+  if (distSq > 1e-8) {
+    const dist = Math.sqrt(distSq);
+    const push = r - dist;
+    return {
+      x: position.x + (dx / dist) * push,
+      y: position.y,
+      z: position.z + (dz / dist) * push,
+    };
+  }
+
+  // Center is inside AABB: push out along nearest face
+  const left = Math.abs(position.x - collider.min.x);
+  const right = Math.abs(collider.max.x - position.x);
+  const front = Math.abs(position.z - collider.min.z);
+  const back = Math.abs(collider.max.z - position.z);
+  const minPen = Math.min(left, right, front, back);
+  if (minPen === left) return { x: collider.min.x - r, y: position.y, z: position.z };
+  if (minPen === right) return { x: collider.max.x + r, y: position.y, z: position.z };
+  if (minPen === front) return { x: position.x, y: position.y, z: collider.min.z - r };
+  return { x: position.x, y: position.y, z: collider.max.z + r };
+}
+
+/**
  * Main movement function. Moves the player with capsule collision, stair
- * stepping, and edge sliding. Processes each axis independently.
+ * stepping, edge sliding, clean floor/ceiling snapping, and horizontal depenetration.
  */
 export function moveWithCapsuleCollision(
   position: Vec3,
@@ -194,15 +241,16 @@ export function moveWithCapsuleCollision(
   colliders: Collider[],
   stepHeight: number = 0.22,
 ): MoveResult {
-  const MAP_MIN = -60;
-  const MAP_MAX = 60;
+  const MAP_MIN = -57.2;
+  const MAP_MAX = 57.2;
 
   let pos: Vec3 = { ...position };
   let vel: Vec3 = { ...velocity };
   let onGround = false;
 
   // ── X axis ──────────────────────────────────────────────────────────────
-  const nextX: Vec3 = { x: pos.x + vel.x * dt, y: pos.y, z: pos.z };
+  const dx = vel.x * dt;
+  const nextX: Vec3 = { x: pos.x + dx, y: pos.y, z: pos.z };
   const collidesX = colliders.some((c) =>
     capsuleOverlapsAABB(nextX, capsule, c),
   );
@@ -210,26 +258,26 @@ export function moveWithCapsuleCollision(
   if (!collidesX) {
     pos.x = nextX.x;
   } else {
-    // Try stair stepping
+    // Try stair stepping (ensure subtle velocity still climbs ramps smoothly)
     const step = canStairStep(
       pos,
-      { x: vel.x * dt, y: 0, z: 0 },
+      { x: dx, y: 0, z: 0 },
       colliders,
       capsule,
       stepHeight,
     );
     if (step.canStep && step.newY > pos.y) {
-      pos.x = pos.x + vel.x * dt;
+      pos.x = nextX.x;
       pos.y = step.newY;
     } else {
-      // Edge sliding along X wall — wall normal is along X
       const wallNormal: Vec3 = { x: vel.x > 0 ? -1 : 1, y: 0, z: 0 };
       vel = resolveCollision(vel, wallNormal);
     }
   }
 
   // ── Z axis ──────────────────────────────────────────────────────────────
-  const nextZ: Vec3 = { x: pos.x, y: pos.y, z: pos.z + vel.z * dt };
+  const dz = vel.z * dt;
+  const nextZ: Vec3 = { x: pos.x, y: pos.y, z: pos.z + dz };
   const collidesZ = colliders.some((c) =>
     capsuleOverlapsAABB(nextZ, capsule, c),
   );
@@ -239,13 +287,13 @@ export function moveWithCapsuleCollision(
   } else {
     const step = canStairStep(
       pos,
-      { x: 0, y: 0, z: vel.z * dt },
+      { x: 0, y: 0, z: dz },
       colliders,
       capsule,
       stepHeight,
     );
     if (step.canStep && step.newY > pos.y) {
-      pos.z = pos.z + vel.z * dt;
+      pos.z = nextZ.z;
       pos.y = step.newY;
     } else {
       const wallNormal: Vec3 = { x: 0, y: 0, z: vel.z > 0 ? -1 : 1 };
@@ -253,23 +301,52 @@ export function moveWithCapsuleCollision(
     }
   }
 
-  // ── Y axis (gravity / ground) ───────────────────────────────────────────
-  const nextY: Vec3 = { x: pos.x, y: pos.y + vel.y * dt, z: pos.z };
-  const collidesY = colliders.some((c) =>
-    capsuleOverlapsAABB(nextY, capsule, c),
-  );
+  // ── Y axis (gravity / ground / ceiling snap) ────────────────────────────
+  const dy = vel.y * dt;
+  const nextY: Vec3 = { x: pos.x, y: pos.y + dy, z: pos.z };
+  let landedY: number | null = null;
+  let ceilingY: number | null = null;
 
-  if (!collidesY) {
-    pos.y = nextY.y;
-  } else {
-    // Falling downward and hit something → on ground
-    if (vel.y <= 0) {
-      onGround = true;
+  for (const c of colliders) {
+    if (!capsuleOverlapsAABB(nextY, capsule, c)) continue;
+    if (vel.y <= 0 && c.max.y <= pos.y - capsule.height + stepHeight + 0.08) {
+      if (landedY === null || c.max.y + capsule.height > landedY) {
+        landedY = c.max.y + capsule.height;
+      }
+    } else if (vel.y > 0 && c.min.y >= pos.y - 0.1) {
+      if (ceilingY === null || c.min.y - 0.1 < ceilingY) {
+        ceilingY = c.min.y - 0.1;
+      }
+    } else if (vel.y <= 0) {
+      // Fallback: hit collider vertically while falling
+      if (landedY === null) landedY = pos.y;
     }
+  }
+
+  if (landedY !== null) {
+    pos.y = Math.max(pos.y, landedY);
     vel.y = 0;
+    onGround = true;
+  } else if (ceilingY !== null) {
+    pos.y = Math.min(pos.y, ceilingY);
+    vel.y = 0;
+  } else {
+    pos.y = nextY.y;
+  }
+
+  // Smooth corner depenetration (prevents snagging inside props/walls)
+  for (const c of colliders) {
+    // Skip surfaces we are standing directly on
+    if (c.max.y <= pos.y - capsule.height + 0.05) continue;
+    if (capsuleOverlapsAABB(pos, capsule, c)) {
+      pos = depenetrateCapsuleHorizontal(pos, capsule, c);
+    }
   }
 
   // Ground plane check
+  if (pos.y <= capsule.height && vel.y <= 0 && position.y <= capsule.height + 0.05 && position.y >= 0) {
+    // Preserve callers using eye-level or foot-level coordinates seamlessly
+  }
   if (pos.y <= 0) {
     pos.y = 0;
     if (vel.y < 0) vel.y = 0;

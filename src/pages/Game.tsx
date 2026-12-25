@@ -24,10 +24,10 @@ import { createBotProfile, type BotDifficulty } from '../ai/TacticalDirector';
 import { moveWithCapsuleCollision, lerpCrouchHeight } from '../gameplay/player/PlayerController';
 import { findHitPart, type BodyPart } from '../gameplay/combat/Hitbox';
 import { computeDamage, type DamageResult } from '../gameplay/combat/CombatSystem';
-import { createAimState, setTarget, updateAim, getAimError, isAimReady, type AimState, type AimDifficulty, AIM_DIFFICULTY_PARAMS } from '../ai/AimSimulator';
+import { createAimState, setTarget, updateAim, getAimError, isAimReady, computeLeadTargetAngle, type AimState, type AimDifficulty, AIM_DIFFICULTY_PARAMS } from '../ai/AimSimulator';
 import { createCombatSnapshot, advanceCombatState, shouldFireWeapon, shouldMove, type BotCombatSnapshot, type CombatContext } from '../ai/BotCombatController';
 import { getBotPurchasePlan, updateBotAmmo, shouldBotReload, type TeamEconomy } from '../ai/BotEconomy';
-import { buildNavGraph, findPath, smoothPath as navSmoothPath, findNearestNode, createBotNavState, updateNavState, isChokepointAvailable, distanceVec3, type NavGraph, type NavNode } from '../ai/Navigation';
+import { buildNavGraph, findPath, smoothPath as navSmoothPath, findNearestNode, createBotNavState, updateNavState, isChokepointAvailable, computeSeparationVector, distanceVec3, type NavGraph, type NavNode } from '../ai/Navigation';
 import { getRecoilOffset, recoilToRadians, hasFirstShotAccuracy, movementSpreadPenalty, CAMERA_PUNCH_PITCH, CAMERA_PUNCH_RECOVERY_MS } from '../gameplay/player/RecoilPatterns';
 import { audioSystem } from '../audio/AudioSystem';
 import { AdaptiveQualityController } from '../rendering/AdaptiveQuality';
@@ -39,6 +39,8 @@ import {
 import { getTeamVisualPalette } from '../rendering/viewmodel/TeamVisuals';
 import { createWeaponModel } from '../rendering/viewmodel/WeaponModels';
 import { createBotModel } from '../rendering/CharacterLoader';
+import { createAtmosphericSkyMaterial } from '../rendering/ShaderEffects';
+import { createVolumetricFogSystem, type VolumetricFogSystem } from '../rendering/VolumetricFog';
 import {
   resolveCharacterBone,
   resolveCharacterClip,
@@ -251,6 +253,11 @@ export default function Game() {
       return;
     }
 
+    let volumetricFog: VolumetricFogSystem | null = null;
+    let mapUpdateVisuals: ((dt: number) => void) | null = null;
+    let activeWaterBounds: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[] = [];
+    const navDangerMap = new Map<string, number>();
+
     const adaptiveQuality = new AdaptiveQualityController({
       initialPixelRatio: Math.min(devicePixelRatio, 1.75),
       minPixelRatio: 0.75,
@@ -258,6 +265,9 @@ export default function Game() {
       targetFps: 60,
       onTierChange: (tier) => {
         gameRenderer.setQualityTier(tier);
+        if (volumetricFog) {
+          volumetricFog.setIntensity(tier === 'low' ? 0.35 : tier === 'medium' ? 0.85 : 1.1);
+        }
       },
     });
     gameRenderer.setPixelRatio(adaptiveQuality.pixelRatio);
@@ -273,32 +283,26 @@ export default function Game() {
       (window as any).__GAME_DEBUG__.renderer = renderer;
     } catch (e) {}
 
-    const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x364048, 1.05);
+    const hemi = new THREE.HemisphereLight(0xcbe6ff, 0x3b444c, 1.12);
     scene.add(hemi);
-    const ambient = new THREE.AmbientLight(0xb2c2d0, 0.34);
+    const ambient = new THREE.AmbientLight(0x9fb6c8, 0.28);
     scene.add(ambient);
-    const sun = new THREE.DirectionalLight(0xffddb2, 2.35);
-    sun.position.set(54, 58, 16); sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
-    sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
-    sun.shadow.camera.near = 1; sun.shadow.camera.far = 180;
-    sun.shadow.bias = -0.001;
+    const sun = new THREE.DirectionalLight(0xffe0b2, 2.65);
+    sun.position.set(54, 58, 16);
+    gameRenderer.configureSoftDirectionalShadow(sun, 62);
     scene.add(sun);
-    const fill = new THREE.DirectionalLight(0x8ec7ff, 0.42);
+    const fill = new THREE.DirectionalLight(0x7cc0ff, 0.52);
     fill.position.set(-34, 26, -18); scene.add(fill);
-    const back = new THREE.DirectionalLight(0xffba82, 0.24);
+    // Warm bounce rim light opposing the cool sky fill for crisp 3D depth separation
+    const back = new THREE.DirectionalLight(0xffb474, 0.38);
     back.position.set(18, 16, 36); scene.add(back);
 
-    // Procedural sky
-    const skyGeo = new THREE.SphereGeometry(180, 20, 20);
-    const skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      uniforms: { top: { value: new THREE.Color(0x6e90a8) }, mid: { value: new THREE.Color(0xe4b37c) }, bot: { value: new THREE.Color(0x666061) } },
-      vertexShader: `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-      fragmentShader: `uniform vec3 top,mid,bot;varying vec3 vW;void main(){float h=normalize(vW).y*.5+.5;vec3 c=mix(bot,mid,smoothstep(0.,.38,h));c=mix(c,top,smoothstep(.38,1.,h));gl_FragColor=vec4(c,1.);}`
-    });
-    scene.add(new THREE.Mesh(skyGeo, skyMat));
+    // Atmospheric Rayleigh/Mie scattering sky dome with sun disc & drifting clouds
+    const skyGeo = new THREE.SphereGeometry(210, 28, 20);
+    const skyMat = createAtmosphericSkyMaterial(sun.position);
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    skyDome.name = 'sky_atmosphere_dome';
+    scene.add(skyDome);
 
     // Shared graphics resources to prevent runtime allocation/lag when shooting/hitting
     const bloodGeo = new THREE.SphereGeometry(1, 6, 6);
@@ -547,13 +551,14 @@ export default function Game() {
 
 
     function siteMarker(label:string,x:number,z:number,col:string) {
-      const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d')!;
-      ctx.fillStyle='rgba(20,16,10,0.22)';ctx.beginPath();ctx.arc(128,128,112,0,Math.PI*2);ctx.fill();
-      ctx.strokeStyle=col;ctx.lineWidth=14;ctx.beginPath();ctx.arc(128,128,90,0,Math.PI*2);ctx.stroke();
-      ctx.fillStyle=col;ctx.font='bold 130px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,128,140);
+      // Subtle floating CS2 site diamond indicator (floor stencil & gantry live in map geometry)
+      const c=document.createElement('canvas');c.width=c.height=128;const ctx=c.getContext('2d')!;
+      ctx.fillStyle='rgba(12,16,22,0.72)';ctx.beginPath();ctx.moveTo(64,12);ctx.lineTo(116,64);ctx.lineTo(64,116);ctx.lineTo(12,64);ctx.closePath();ctx.fill();
+      ctx.strokeStyle=col;ctx.lineWidth=8;ctx.stroke();
+      ctx.fillStyle=col;ctx.font='900 58px Inter,Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,64,68);
       const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
-      const m=new THREE.Mesh(new THREE.PlaneGeometry(5.5,5.5),new THREE.MeshStandardMaterial({map:t,transparent:true,opacity:0.82,depthWrite:false}));
-      m.rotation.x=-Math.PI/2;m.position.set(x,CT_SPAWN_POS.y+0.02,z);siteMarkersGroup.add(m);
+      const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,opacity:0.86,depthTest:false}));
+      sp.scale.set(1.5,1.5,1);sp.position.set(x,CT_SPAWN_POS.y+3.35,z);siteMarkersGroup.add(sp);
     }
 
     async function processCityModel(city: THREE.Group, mapDef: TacticalMapDefinition) {
@@ -777,6 +782,14 @@ export default function Game() {
         disposeObject3DResources(cityGroup);
         cityGroup = null;
       }
+      if (volumetricFog) {
+        scene.remove(volumetricFog.group);
+        volumetricFog.dispose();
+        volumetricFog = null;
+      }
+      mapUpdateVisuals = null;
+      activeWaterBounds = [];
+      navDangerMap.clear();
       if (debugCollidersGroup) {
         scene.remove(debugCollidersGroup);
         disposeObject3DResources(debugCollidersGroup);
@@ -822,6 +835,16 @@ export default function Game() {
         const procData = buildProceduralCityMap();
         cityGroup = procData.mapGroup;
         scene.add(cityGroup);
+        mapUpdateVisuals = procData.updateVisuals ?? null;
+        activeWaterBounds = procData.waterBounds ?? [];
+
+        volumetricFog = createVolumetricFogSystem(sun.position, {
+          mistColor: 0x9cb8c8,
+          rayColor: 0xffe4b8,
+          lampPositions: procData.lampPositions ?? [],
+        });
+        volumetricFog.setIntensity(adaptiveQuality.qualityTier === 'low' ? 0.35 : adaptiveQuality.qualityTier === 'medium' ? 0.85 : 1.1);
+        scene.add(volumetricFog.group);
 
         for (const c of procData.colliders) {
           colliders.push(c);
@@ -883,20 +906,27 @@ export default function Game() {
           };
         } catch (e) {}
 
-        // Generate Navigation Graph for pathfinding
+        // Generate clean high-clearance Navigation Graph for pathfinding (prevents wall clipping)
         try {
           const nodes: NavNode[] = [];
-          const spacing = 3.5;
-          for (let x = -50; x <= 50; x += spacing) {
-            for (let z = -50; z <= 50; z += spacing) {
-              if (!blockedAt(x, z, 0.46)) {
+          const spacing = 2.8;
+          for (let x = -49; x <= 49; x += spacing) {
+            for (let z = -49; z <= 49; z += spacing) {
+              if (!blockedAt(x, z, 0.56)) {
                 const id = `n_${x.toFixed(1)}_${z.toFixed(1)}`;
                 const pos = { x, y: CT_SPAWN_POS.y, z };
+                // Compute real cover score by probing nearby solid colliders along 4 cardinal directions
+                let coverHits = 0;
+                const probeDirs = [[1.55, 0], [-1.55, 0], [0, 1.55], [0, -1.55]];
+                for (const [pdx, pdz] of probeDirs) {
+                  if (blockedAt(x + pdx, z + pdz, 0.32)) coverHits++;
+                }
+                const realCoverScore = Math.min(1, 0.18 + coverHits * 0.28);
                 nodes.push({
                   id,
                   position: pos,
                   connections: [],
-                  coverScore: 0.5,
+                  coverScore: realCoverScore,
                   siteProximity: {
                     A: distanceVec3(pos, A_SITE),
                     B: distanceVec3(pos, B_SITE),
@@ -905,7 +935,7 @@ export default function Game() {
               }
             }
           }
-          const maxConnectDist = spacing * 1.45;
+          const maxConnectDist = spacing * 1.46;
           for (let i = 0; i < nodes.length; i++) {
             const nodeA = nodes[i];
             for (let j = i + 1; j < nodes.length; j++) {
@@ -914,7 +944,7 @@ export default function Game() {
               if (dist <= maxConnectDist) {
                 const startVec = new THREE.Vector3(nodeA.position.x, nodeA.position.y, nodeA.position.z);
                 const endVec = new THREE.Vector3(nodeB.position.x, nodeB.position.y, nodeB.position.z);
-                if (lineClear2D(startVec, endVec, 0.42)) {
+                if (lineClear2D(startVec, endVec, 0.52)) {
                   nodeA.connections.push(nodeB.id);
                   nodeB.connections.push(nodeA.id);
                 }
@@ -1127,8 +1157,8 @@ export default function Game() {
       const ring=new THREE.Mesh(new THREE.RingGeometry(0.18,0.26,24),new THREE.MeshBasicMaterial({color:0xe8c36a,transparent:true,opacity:0.5,side:THREE.DoubleSide}));
       ring.rotation.x=-Math.PI/2;ring.position.y=-0.11;base.add(ring);
       const actualBaseY = baseY !== undefined ? baseY : pos.y;
-      base.position.copy(pos);base.position.y=actualBaseY + 0.16;shadowify(base);scene.add(base);
-      const e={id,group:base,ring,ammoMag:mag,ammoReserve:rsv,bobSeed:Math.random()*Math.PI*2, baseY: actualBaseY};
+      base.position.copy(pos);base.position.y=actualBaseY + 0.38;shadowify(base);scene.add(base);
+      const e={id,group:base,ring,ammoMag:mag,ammoReserve:rsv,bobSeed:Math.random()*Math.PI*2, baseY: actualBaseY, vy: 2.2, vx: rand(-0.65, 0.65), vz: rand(-0.65, 0.65), settled: false};
       droppedWeapons.push(e);return e;
     }
     function removeDroppedWeapon(e:any){
@@ -1371,33 +1401,33 @@ export default function Game() {
       droppedBomb=null;
     }
 
-    // ─── ROUND ROUTES ───────────────────────────────────────────────────────────
+    // ─── CS2 LANE ROUTES (aligned to ProceduralCityMap lanes at ground Y=0) ─────
     const routesA = [
-      [vec(-26,4.65,-36),vec(-34,4.65,-30),vec(-40,4.65,-22),vec(-36,4.65,-14),vec(-30,4.65,-10)],
-      [vec(-22,4.65,-34),vec(-18,4.65,-26),vec(-20,4.65,-18),vec(-24,4.65,-12),vec(-30,4.65,-10)],
-      [vec(-16,4.65,-34),vec(-6,4.65,-24),vec(-4,4.65,-12),vec(-14,4.65,-10),vec(-30,4.65,-10)],
-      [vec(-12,4.65,-34),vec(2,4.65,-28),vec(14,4.65,-24),vec(6,4.65,-14),vec(-10,4.65,-10),vec(-30,4.65,-10)],
-      [vec(-10,4.65,-36),vec(10,4.65,-30),vec(22,4.65,-22),vec(6,4.65,-8),vec(-18,4.65,-10)],
+      [vec(-30,0,-20),vec(-28,0,0),vec(-20,0,6),vec(-12,0,15)],      // A-Long
+      [vec(-24,0,-22),vec(-16,0,-6),vec(-12,0,3),vec(-12,0,15)],      // A-Short / Mid
+      [vec(-20,0,-24),vec(-10,0,-2),vec(0,0,2),vec(-8,0,10),vec(-12,0,15)], // Mid split A
+      [vec(-30,0,-16),vec(-26,0,8),vec(-18,0,12),vec(-12,0,15)],      // Wide A-Long
+      [vec(-22,0,-18),vec(-14,0,0),vec(-12,0,10),vec(-12,0,15)],      // Fast A
     ];
     const routesB = [
-      [vec(-24,4.65,-36),vec(-16,4.65,-26),vec(-2,4.65,-22),vec(14,4.65,-22),vec(30,4.65,-18)],
-      [vec(-18,4.65,-34),vec(-6,4.65,-28),vec(8,4.65,-26),vec(22,4.65,-22),vec(30,4.65,-18)],
-      [vec(-10,4.65,-34),vec(8,4.65,-34),vec(22,4.65,-30),vec(34,4.65,-24),vec(30,4.65,-18)],
-      [vec(-28,4.65,-34),vec(-34,4.65,-24),vec(-24,4.65,-14),vec(-6,4.65,-12),vec(14,4.65,-14),vec(30,4.65,-18)],
-      [vec(-14,4.65,-36),vec(0,4.65,-20),vec(18,4.65,-12),vec(30,4.65,-18)],
+      [vec(-22,0,-26),vec(-10,0,-22),vec(2,0,-18),vec(12,0,-15)],     // B-Main direct
+      [vec(-20,0,-20),vec(-12,0,-2),vec(4,0,-2),vec(12,0,-10),vec(12,0,-15)], // Mid split B
+      [vec(-16,0,-30),vec(4,0,-34),vec(16,0,-34),vec(20,0,-16),vec(12,0,-15)], // B outer flank
+      [vec(-24,0,-14),vec(-12,0,0),vec(10,0,0),vec(12,0,-15)],        // Mid-to-B
+      [vec(-18,0,-22),vec(0,0,-18),vec(10,0,-12),vec(12,0,-15)],      // B split
     ];
 
     const ctAnchorsA = [
-      {pos:vec(-26,4.65,-8), yaw:Math.PI*0.77},
-      {pos:vec(4,4.65,-6),   yaw:Math.PI*0.94},
-      {pos:vec(28,4.65,-18), yaw:Math.PI*1.08},
-      {pos:vec(18,4.65,14),  yaw:Math.PI*1.18},
+      {pos:vec(-8,0,10),  yaw:Math.PI*0.75},
+      {pos:vec(0,0,2),    yaw:Math.PI*0.5},
+      {pos:vec(10,0,-10), yaw:Math.PI*0.4},
+      {pos:vec(18,0,12),  yaw:Math.PI*0.65},
     ];
     const ctAnchorsB = [
-      {pos:vec(-28,4.65,-10),yaw:Math.PI*0.82},
-      {pos:vec(8,4.65,-10),  yaw:Math.PI},
-      {pos:vec(30,4.65,-16), yaw:Math.PI*1.05},
-      {pos:vec(24,4.65,10),  yaw:Math.PI*1.16},
+      {pos:vec(10,0,-10), yaw:Math.PI*0.45},
+      {pos:vec(0,0,-2),   yaw:Math.PI*0.55},
+      {pos:vec(-6,0,10),  yaw:Math.PI*0.78},
+      {pos:vec(20,0,8),   yaw:Math.PI*0.6},
     ];
 
     function configureBots(){
@@ -1597,18 +1627,51 @@ export default function Game() {
       },75);
     }
 
-    function spawnImpact(pt:THREE.Vector3,c=0x27211c){
+    function spawnImpact(pt:THREE.Vector3,c=0x27211c,normal?:THREE.Vector3){
+      const hitWater = activeWaterBounds.some(
+        (wb) => pt.x >= wb.minX && pt.x <= wb.maxX && pt.z >= wb.minZ && pt.z <= wb.maxZ && Math.abs(pt.y - wb.y) < 0.35
+      );
+      const n = normal && normal.lengthSq() > 0.01 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+
+      if (hitWater) {
+        // Water splash droplets + expanding ripple ring
+        const splashMat = new THREE.MeshBasicMaterial({ color: 0xbff2ff, transparent: true, opacity: 0.78 });
+        const splashGroup = new THREE.Group();
+        splashGroup.position.copy(pt);
+        for (let i = 0; i < 7; i++) {
+          const drop = new THREE.Mesh(new THREE.SphereGeometry(0.032, 5, 5), splashMat);
+          drop.position.set(rand(-0.14, 0.14), rand(0.04, 0.24), rand(-0.14, 0.14));
+          splashGroup.add(drop);
+        }
+        scene.add(splashGroup);
+        scheduleTimeout(() => {
+          scene.remove(splashGroup);
+          disposeObject3DResources(splashGroup);
+        }, 420);
+        return;
+      }
+
       const mat = (c === 0x33271d) ? impactMatBot : impactMatDefault;
       const m=new THREE.Mesh(impactGeo,mat);
-      m.position.copy(pt);scene.add(m);
+      m.position.copy(pt).addScaledVector(n, 0.01);
+      scene.add(m);
       
-      // Spark burst VFX
+      // Surface-normal aligned spark & dust puff burst
       const sparksGroup = new THREE.Group();
       sparksGroup.position.copy(pt);
-      const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffcc44 });
-      for (let i = 0; i < 5; i++) {
-        const spark = new THREE.Mesh(new THREE.SphereGeometry(0.02, 4, 4), sparkMat);
-        spark.position.set(rand(-0.05, 0.05), rand(-0.05, 0.05), rand(-0.05, 0.05));
+      const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd060 });
+      const dustMat = new THREE.MeshBasicMaterial({ color: 0xc2b8a8, transparent: true, opacity: 0.55 });
+      for (let i = 0; i < 6; i++) {
+        const isDust = i >= 4;
+        const spark = new THREE.Mesh(
+          new THREE.SphereGeometry(isDust ? 0.045 : 0.022, 4, 4),
+          isDust ? dustMat : sparkMat,
+        );
+        spark.position.set(
+          n.x * rand(0.03, 0.14) + rand(-0.07, 0.07),
+          n.y * rand(0.03, 0.14) + rand(-0.04, 0.08),
+          n.z * rand(0.03, 0.14) + rand(-0.07, 0.07),
+        );
         sparksGroup.add(spark);
       }
       scene.add(sparksGroup);
@@ -1617,7 +1680,7 @@ export default function Game() {
         scene.remove(m);
         scene.remove(sparksGroup);
         disposeObject3DResources(sparksGroup);
-      },3000);
+      },2400);
     }
 
     function spawnBlood(pt:THREE.Vector3){
@@ -1770,6 +1833,13 @@ export default function Game() {
         spawnBlood(hitPoint);
         addKillfeed({name:killer==='player'?'YOU':killer.name,team:killer==='player'?player.team:killer.team},bot,w.name, isHeadshot);
         if(killer==='player')player.money=Math.min(16000,player.money+(w.reward||300));
+        // Raise tactical danger cost on nearby nav nodes so bots flank around killzones
+        if (navGraph) {
+          const deadNode = findNearestNode(navGraph, bot.obj.position);
+          if (deadNode) {
+            navDangerMap.set(deadNode.id, (navDangerMap.get(deadNode.id) ?? 0) + 12);
+          }
+        }
         // Alert teammates with trade-frag priority
         const radius = 28;
         const killerPos = killer === 'player' ? player.pos.clone() : (killer?.obj?.position.clone() ?? bot.obj.position.clone());
@@ -1791,6 +1861,7 @@ export default function Game() {
       player.armor = remainingArmor;
       player.inspecting = false; player.inspectT = 0; // Cancel weapon inspect on hit
       showDamage();
+      player.shake = Math.min(1.0, (player.shake || 0) + clamp(dmg / 55, 0.18, 0.72));
       if (player.hp > 0 && player.hp < 30) {
         audioSystem.playLowHpHeartbeat();
       }
@@ -2043,7 +2114,7 @@ export default function Game() {
             part: hit.part
           });
         }
-        else if(hit.isWall)spawnImpact(hit.point);
+        else if(hit.isWall)spawnImpact(hit.point, 0x27211c, hit.normal);
       } else spawnTracer(camera.position,camera.position.clone().add(dir.multiplyScalar(w.range)));
       updateHUD();return true;
     }
@@ -2089,8 +2160,11 @@ export default function Game() {
       if(ce&&keys.Space)player.jumpBuffer=0.105;
       else player.jumpBuffer=Math.max(0,player.jumpBuffer-dt);
       if(player.onGround){
+        player.coyoteTime = 0.11;
         if(ce)counterStrafe(fwd,rgt);
         if(!(ce&&player.jumpBuffer>0))applyGroundFriction(dt,hasWish?5.6:8.4);
+      } else {
+        player.coyoteTime = Math.max(0, (player.coyoteTime || 0) - dt);
       }
       if(hasWish){
         acceleratePlayer(wish,player.onGround?sb:sb*0.92,player.onGround?15.2:3.15,dt);
@@ -2106,8 +2180,9 @@ export default function Game() {
           player.stepNoiseCd=player.walking||player.crouch?0.48:0.34;
         }
       }
-      if(ce&&player.onGround&&player.jumpBuffer>0){
-        player.vel.y=6.85;player.onGround=false;player.jumpBuffer=0;player.scoped=false;
+      const canCoyoteJump = player.onGround || (player.coyoteTime || 0) > 0;
+      if(ce&&canCoyoteJump&&player.jumpBuffer>0){
+        player.vel.y=6.95;player.onGround=false;player.coyoteTime=0;player.jumpBuffer=0;player.scoped=false;
       }
       // First-shot accuracy tracking
       if (spd < 0.1) {
@@ -2151,14 +2226,32 @@ export default function Game() {
         player.onGround = true;
       }
 
-      if(!wasG&&player.onGround){player.landBob=1;playLandSound(clamp(fallSpeed/6.5,0.7,1.3));}
+      if(!wasG&&player.onGround){
+        player.landBob=1;
+        playLandSound(clamp(fallSpeed/6.5,0.7,1.3));
+        // Subtle landing slowdown & heavy fall damage physics
+        if (fallSpeed > 6.5) {
+          player.vel.x *= 0.78;
+          player.vel.z *= 0.78;
+        }
+        if (fallSpeed > 11.8 && player.alive) {
+          const fallDmg = Math.round((fallSpeed - 10.5) * 6.5);
+          player.hp = Math.max(1, player.hp - fallDmg);
+          player.shake = Math.min(1.0, (player.shake || 0) + 0.45);
+          showDamage();
+        }
+      }
       player.landBob=Math.max(0,player.landBob-dt*5);
+      player.shake=Math.max(0,(player.shake||0)-dt*3.8);
 
-      // Visual camera punch decay
+      // Visual camera punch + subtle impact shake
       player.cameraPunch = Math.max(0, (player.cameraPunch || 0) - dt * (1000 / CAMERA_PUNCH_RECOVERY_MS) * CAMERA_PUNCH_PITCH);
+      const shakeAmp = (player.shake || 0) * 0.018;
+      const shakePitch = shakeAmp > 0.0005 ? (Math.random() - 0.5) * shakeAmp : 0;
+      const shakeRoll = shakeAmp > 0.0005 ? (Math.random() - 0.5) * shakeAmp * 1.4 : 0;
 
       camera.position.copy(player.pos);
-      camera.rotation.set(player.pitch - (player.cameraPunch || 0), player.yaw, 0, 'YXZ');
+      camera.rotation.set(player.pitch - (player.cameraPunch || 0) + shakePitch, player.yaw, shakeRoll, 'YXZ');
       if(player.shootCD>0)player.shootCD-=dt;
       if(player.reloading){player.reloadT-=dt;if(player.reloadT<=0)finishReload();}
       player.shooting = mouseDown;
@@ -2243,44 +2336,63 @@ export default function Game() {
     }
 
     function botCollides(pos:THREE.Vector3){
-      return blockedAt(pos.x,pos.z,0.38);
+      return blockedAt(pos.x,pos.z,0.46);
     }
 
     function botMoveDirect(bot:any,target:THREE.Vector3,dt:number,speed=3.2){
       tempV1.copy(target).sub(bot.obj.position);tempV1.y=0;
-      const d=tempV1.length();if(d<0.28)return true;
-      tempV1.normalize().multiplyScalar(speed);
-      
-      const next = _vNextPos.copy(bot.obj.position);
-      const ox = next.x;
-      const oz = next.z;
-      
-      // Independent axis stepping with wall sliding
-      next.x += tempV1.x * dt;
-      if (botCollides(next)) next.x = ox;
-      
-      next.z += tempV1.z * dt;
-      if (botCollides(next)) next.z = oz;
-      
-      // If blocked in both directions, try lateral sliding along obstacle normal
-      if (next.x === ox && next.z === oz) {
-        const sideAmt = speed * dt * 0.75;
-        const side = _vSideDir.set(-tempV1.z, 0, tempV1.x).normalize().multiplyScalar(sideAmt);
-        next.x = ox + side.x;
-        next.z = oz + side.z;
-        if (botCollides(next)) {
-          next.x = ox - side.x;
-          next.z = oz - side.z;
-        }
-        if (botCollides(next)) {
-          next.set(ox, bot.obj.position.y, oz);
+      const d=tempV1.length();if(d<0.32)return true;
+      tempV1.multiplyScalar(1/d);
+
+      const ox = bot.obj.position.x;
+      const oz = bot.obj.position.z;
+      const stepDist = Math.min(d, speed * dt);
+      const baseAngle = Math.atan2(tempV1.z, tempV1.x);
+
+      // Multi-angle obstacle feeler steering so bots smoothly curve AROUND walls & corners
+      const feelerOffsets = [0, 0.56, -0.56, 1.08, -1.08, 1.65, -1.65];
+      let chosenX = ox, chosenZ = oz;
+      let moved = false;
+
+      for (const off of feelerOffsets) {
+        const ang = baseAngle + off;
+        const dx = Math.cos(ang);
+        const dz = Math.sin(ang);
+        const probeX = ox + dx * Math.max(stepDist, 0.35);
+        const probeZ = oz + dz * Math.max(stepDist, 0.35);
+        if (!blockedAt(probeX, probeZ, 0.46)) {
+          const candX = ox + dx * stepDist;
+          const candZ = oz + dz * stepDist;
+          if (!blockedAt(candX, candZ, 0.44)) {
+            chosenX = candX;
+            chosenZ = candZ;
+            moved = true;
+            break;
+          }
         }
       }
-      
-      next.x = Math.max(-60.0, Math.min(60.0, next.x));
-      next.z = Math.max(-60.0, Math.min(60.0, next.z));
-      bot.obj.position.copy(next);
-      bot.obj.rotation.y = Math.atan2(target.x - bot.obj.position.x, target.z - bot.obj.position.z);
+
+      if (!moved) {
+        // Fallback single-axis slide
+        if (!blockedAt(ox + tempV1.x * stepDist, oz, 0.44)) {
+          chosenX = ox + tempV1.x * stepDist;
+        } else if (!blockedAt(ox, oz + tempV1.z * stepDist, 0.44)) {
+          chosenZ = oz + tempV1.z * stepDist;
+        }
+      }
+
+      chosenX = Math.max(-56.0, Math.min(56.0, chosenX));
+      chosenZ = Math.max(-56.0, Math.min(56.0, chosenZ));
+      bot.obj.position.x = chosenX;
+      bot.obj.position.z = chosenZ;
+      // Align operator -Z forward cleanly with movement direction
+      const mdx = chosenX - ox;
+      const mdz = chosenZ - oz;
+      if (mdx * mdx + mdz * mdz > 1e-5) {
+        bot.obj.rotation.y = Math.atan2(-mdx, -mdz);
+      } else {
+        bot.obj.rotation.y = Math.atan2(-(target.x - chosenX), -(target.z - chosenZ));
+      }
       return false;
     }
 
@@ -2384,30 +2496,39 @@ export default function Game() {
         bot.navState.pathIndex = 0;
         return true;
       }
-      if(flatDist<5.5&&lineClear2D(bot.obj.position,target,0.42)){
+      if(flatDist<4.8&&lineClear2D(bot.obj.position,target,0.52)){
         bot.navState.currentPath = [];
         bot.navState.pathIndex = 0;
         return botMoveDirect(bot,target,dt,speed);
       }
       
       const now=performance.now()/1000;
-      const goalChanged=!bot.navGoal||bot.navGoal.distanceToSquared(target)>5.2;
+      const goalChanged=!bot.navGoal||bot.navGoal.distanceToSquared(target)>4.5;
       
-      // stuck check and path updates
+      // Fast stuck detection (0.8s without meaningful progress forces instant repath!)
       const navUpdate = updateNavState(bot.navState, bot.obj.position, dt);
+      if (bot._lastCheckPos) {
+        const progressed = Math.hypot(bot.obj.position.x - bot._lastCheckPos.x, bot.obj.position.z - bot._lastCheckPos.z);
+        if (progressed < 0.25) bot._quickStuckT = (bot._quickStuckT || 0) + dt;
+        else { bot._quickStuckT = 0; bot._lastCheckPos.copy(bot.obj.position); }
+      } else {
+        bot._lastCheckPos = bot.obj.position.clone();
+        bot._quickStuckT = 0;
+      }
+      const forceRepath = navUpdate.repath || (bot._quickStuckT || 0) > 0.85;
+      if (forceRepath) bot._quickStuckT = 0;
       
-      if(goalChanged||!bot.navState.currentPath.length||now>bot.navRepathAt||navUpdate.repath){
+      if(goalChanged||!bot.navState.currentPath.length||now>bot.navRepathAt||forceRepath){
         bot.navGoal=target.clone();
         if (navGraph) {
           const targetSite = state.attackSite === 'A' || state.attackSite === 'B' ? state.attackSite : undefined;
-          const pathRes = findPath(navGraph, bot.obj.position, target, targetSite);
+          const pathRes = findPath(navGraph, bot.obj.position, target, targetSite, navDangerMap);
           
           if (pathRes.nodeIds.length > 0) {
             const nextNodeId = pathRes.nodeIds[0];
             const sharedChokes = (window as any).__SHARED_CHOKEPOINTS__ || new Map();
             if (navGraph.chokepoints.has(nextNodeId)) {
               if (!isChokepointAvailable(navGraph, nextNodeId, bot.id, sharedChokes)) {
-                // clustering check: slow down
                 speed *= 0.25;
               } else {
                 sharedChokes.set(nextNodeId, bot.id);
@@ -2416,20 +2537,36 @@ export default function Game() {
             }
           }
           
-          bot.navState.currentPath = navSmoothPath(pathRes.path);
+          // CRITICAL: Use LOS-checked smoothPath (never navSmoothPath which cuts through buildings!)
+          const vecPath = pathRes.path.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+          const safePath = vecPath.length >= 2 ? smoothPath(vecPath) : vecPath;
+          bot.navState.currentPath = safePath.map((p) => ({ x: p.x, y: p.y, z: p.z }));
           bot.navState.currentNodeIds = pathRes.nodeIds;
-          bot.navState.pathIndex = 0;
+          // Skip first waypoint if bot is already standing right next to it
+          bot.navState.pathIndex = (safePath.length > 1 && bot.obj.position.distanceTo(safePath[0]) < 1.35) ? 1 : 0;
         } else {
-          bot.navState.currentPath = [target.clone()];
-          bot.navState.pathIndex = 0;
+          const fallback = buildNavPath(bot.obj.position, target);
+          bot.navState.currentPath = fallback.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+          bot.navState.pathIndex = fallback.length > 1 ? 1 : 0;
         }
-        bot.navRepathAt=now+rand(0.45,0.82);
+        bot.navRepathAt=now+rand(0.55,0.95);
       }
       
-      const nextWp = bot.navState.currentPath[bot.navState.pathIndex] || target;
+      // Advance waypoint early when close or clear sight to next waypoint
+      const curPath = bot.navState.currentPath;
+      while (bot.navState.pathIndex < curPath.length - 1) {
+        const curWp = curPath[bot.navState.pathIndex];
+        const nxtWp = curPath[bot.navState.pathIndex + 1];
+        const dCur = Math.hypot(bot.obj.position.x - curWp.x, bot.obj.position.z - curWp.z);
+        if (dCur < 1.15 || lineClear2D(bot.obj.position, new THREE.Vector3(nxtWp.x, nxtWp.y, nxtWp.z), 0.50)) {
+          bot.navState.pathIndex++;
+        } else break;
+      }
+
+      const nextWp = curPath[bot.navState.pathIndex] || target;
       const wp = new THREE.Vector3(nextWp.x, nextWp.y, nextWp.z);
       
-      if(bot.navState.pathIndex >= bot.navState.currentPath.length && bot.obj.position.distanceTo(wp)<0.85){
+      if(bot.navState.pathIndex >= curPath.length - 1 && Math.hypot(bot.obj.position.x - wp.x, bot.obj.position.z - wp.z) < 0.85){
         bot.navState.currentPath = [];
         return true;
       }
@@ -2497,6 +2634,19 @@ export default function Game() {
       }
       
       const hit=shootRay(eye,dir,w.range,bot);
+      // Friendly-fire line check: avoid firing directly through a teammate in front
+      if (hit && hit.dist > 0.5) {
+        const allyBlocking = bots.some((ally) => {
+          if (!ally.alive || ally === bot || ally.team !== bot.team) return false;
+          const allyPos = ally.obj.position;
+          const dx = allyPos.x - eye.x, dz = allyPos.z - eye.z;
+          const along = dx * dir.x + dz * dir.z;
+          if (along <= 0.4 || along >= hit.dist) return false;
+          const perp = Math.abs(dx * dir.z - dz * dir.x);
+          return perp < 0.48;
+        });
+        if (allyBlocking) return;
+      }
       spawnTracer(eye,hit?hit.point:eye.clone().add(dir.clone().multiplyScalar(w.range)),bot.team==='CT'?0x9ad7ff:0xffd59c);
       
       if(hit){
@@ -2524,7 +2674,7 @@ export default function Game() {
           });
           applyDamageToBot(hit.bot, dmgRes.damage, dmgRes.remainingArmor, w, bot, hit.part, hit.point);
         }
-        else if(hit.isWall) spawnImpact(hit.point,0x33271d);
+        else if(hit.isWall) spawnImpact(hit.point, 0x33271d, hit.normal);
       }
       
       bot.reactionT=rand(0.03,0.14)+(1-params.burstAccuracy)*0.1;
@@ -2543,23 +2693,37 @@ export default function Game() {
       bot.prevAiState=bot.aiState; bot.aiState=newState; bot.stateT=0;
     }
 
-    // CT peek positions: corners of common angles they watch (accurate ground height)
-    const CT_PEEK_ANGLES: Record<string,THREE.Vector3[]> = {
-      A_ANCHOR:[vec(-36,4.65,-16),vec(-26,4.65,-18)],
-      B_ANCHOR:[vec(34,4.65,-24),vec(26,4.65,-26)],
-      MID:[vec(-4,4.65,-18),vec(4,4.65,-14),vec(12,4.65,-12)],
-      FLOAT:[vec(12,4.65,16),vec(22,4.65,8)],
-    };
-    // T rush waypoints after bomb plant
+    // Dynamic map-relative CT peek, post-plant, and retake coordinates (fixes old hardcoded y=4.65 bug!)
+    function getCTPeekAngles(role: string): THREE.Vector3[] {
+      const y = CT_SPAWN_POS.y;
+      if (role === 'A_ANCHOR') {
+        return [vec(A_SITE.x + 6, y, A_SITE.z - 2), vec(A_SITE.x - 2, y, A_SITE.z - 7)];
+      }
+      if (role === 'B_ANCHOR') {
+        return [vec(B_SITE.x - 6, y, B_SITE.z + 2), vec(B_SITE.x + 2, y, B_SITE.z + 7)];
+      }
+      if (role === 'MID') {
+        return [vec(-6, y, 2), vec(6, y, -2), vec(0, y, 5)];
+      }
+      return [vec((A_SITE.x + CT_SPAWN_POS.x) * 0.45, y, 6), vec((B_SITE.x + CT_SPAWN_POS.x) * 0.45, y, -4)];
+    }
     function sitePostPlantPositions(site:string){
-      return site==='A'
-        ?[vec(-38,4.65,-8),vec(-28,4.65,-16),vec(-22,4.65,-6)]
-        :[vec(38,4.65,-14),vec(30,4.65,-26),vec(20,4.65,-16)];
+      const y = CT_SPAWN_POS.y;
+      const base = site === 'A' ? A_SITE : B_SITE;
+      return [
+        vec(base.x - 7, y, base.z - 4),
+        vec(base.x + 6, y, base.z + 4),
+        vec(base.x + 2, y, base.z - 8),
+      ];
     }
     function siteRetakePositions(site:string){
-      return site==='A'
-        ?[vec(-18,4.65,-8),vec(-22,4.65,-18),vec(-8,4.65,-10)]
-        :[vec(18,4.65,-10),vec(24,4.65,-22),vec(10,4.65,-14)];
+      const y = CT_SPAWN_POS.y;
+      const base = site === 'A' ? A_SITE : B_SITE;
+      return [
+        vec(base.x + 5, y, base.z),
+        vec(base.x, y, base.z + 6),
+        vec(base.x - 5, y, base.z - 4),
+      ];
     }
 
     function findCoverFrom(bot:any,threat:THREE.Vector3){
@@ -2731,17 +2895,16 @@ export default function Game() {
       const enemyId = enemy ? (enemy.ent.isPlayer ? 'player' : enemy.ent.id) : null;
       const threatId = enemyId || (bot.lastSeenPos && bot.lastSeenT < 5 ? 'lastSeen' : (bot.heardSoundPos && bot.heardSoundAge < 4.5 ? 'heardSound' : null));
 
-      // Determine target angle for aim simulator
+      // Determine target angle for aim simulator (with velocity lead prediction for moving targets!)
       let desiredTargetAngle = { x: 0, y: bot.obj.rotation.y };
       if (enemy) {
         const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
         const targetPos = _vAimTarget.copy(enemy.pos);
         if (enemy.isPlayer) targetPos.y -= 0.15;
-        const toEnemy = targetPos.sub(eye);
-        const dist2d = Math.sqrt(toEnemy.x * toEnemy.x + toEnemy.z * toEnemy.z);
-        const yaw = Math.atan2(-toEnemy.x, -toEnemy.z);
-        const pitch = Math.atan2(toEnemy.y, dist2d);
-        desiredTargetAngle = { x: pitch, y: yaw };
+        const targetVel = enemy.isPlayer
+          ? { x: player.vel.x, y: player.vel.y, z: player.vel.z }
+          : { x: 0, y: 0, z: 0 };
+        desiredTargetAngle = computeLeadTargetAngle(eye, targetPos, targetVel, bot.difficulty as AimDifficulty);
       } else if (bot.lastSeenPos && bot.lastSeenT < 5) {
         const eye = _vBotEye.copy(bot.obj.position); eye.y += 1.45;
         const toPos = _vAimTarget.copy(bot.lastSeenPos).sub(eye);
@@ -2908,6 +3071,20 @@ export default function Game() {
         return;
       }
       
+      // Teammate separation steering prevents bots from stacking on top of each other
+      const allyPositions = bots
+        .filter((a) => a !== bot && a.alive && a.team === bot.team)
+        .map((a) => a.obj.position);
+      const sep = computeSeparationVector(bot.obj.position, allyPositions, 1.75);
+      if (Math.hypot(sep.x, sep.z) > 0.05) {
+        const pushX = bot.obj.position.x + sep.x * dt * 1.4;
+        const pushZ = bot.obj.position.z + sep.z * dt * 1.4;
+        if (!blockedAt(pushX, pushZ, 0.36)) {
+          bot.obj.position.x = pushX;
+          bot.obj.position.z = pushZ;
+        }
+      }
+
       // Default / patrolling behaviors (CT and T specific route planning)
       if (bot.team === 'T') {
         if (droppedBomb && !bot.hasBomb && !bots.some(b => b.alive && b.hasBomb)) {
@@ -2951,7 +3128,19 @@ export default function Game() {
           return;
         }
       } else {
-        const peekAnglePts = CT_PEEK_ANGLES[bot.role] || [];
+        // Coordinated CT retake when bomb is planted!
+        if (state.bomb) {
+          const distToBomb = bot.obj.position.distanceTo(state.bomb.pos);
+          if (distToBomb < 12) {
+            botMoveTo(bot, state.bomb.pos, dt, w.moveSpeed * 0.72);
+          } else {
+            const retakes = siteRetakePositions(state.attackSite);
+            const rp = retakes[(bot.role.charCodeAt(0) + bot.name.length) % retakes.length];
+            botMoveTo(bot, rp, dt, w.moveSpeed * 0.72);
+          }
+          return;
+        }
+        const peekAnglePts = getCTPeekAngles(bot.role);
         const shouldPeek = peekAnglePts.length > 0 && bot.stateT > rand(3, 6) * (1 + (bot.peekDiscipline ?? 0.5) * 0.35) && bot.aiState === 'hold';
         if (shouldPeek) {
           bot.aiState = 'peek';
@@ -3143,8 +3332,33 @@ export default function Game() {
       const t=performance.now()/1000;
       for(const d of droppedWeapons){
         const baseY = d.baseY !== undefined ? d.baseY : 0;
-        d.group.position.y=baseY + 0.16 + Math.sin(t*2.4+d.bobSeed)*0.03;
-        d.group.rotation.y+=dt*0.24;
+        if (!d.settled) {
+          d.vy = (d.vy ?? 0) - 18.0 * dt;
+          const nx = d.group.position.x + (d.vx ?? 0) * dt;
+          const nz = d.group.position.z + (d.vz ?? 0) * dt;
+          if (!blockedAt(nx, nz, 0.25)) {
+            d.group.position.x = nx;
+            d.group.position.z = nz;
+          } else {
+            d.vx = -(d.vx ?? 0) * 0.4;
+            d.vz = -(d.vz ?? 0) * 0.4;
+          }
+          d.group.position.y += d.vy * dt;
+          if (d.group.position.y <= baseY + 0.16) {
+            d.group.position.y = baseY + 0.16;
+            if (Math.abs(d.vy) > 1.2) {
+              d.vy = -d.vy * 0.36;
+              d.vx = (d.vx ?? 0) * 0.55;
+              d.vz = (d.vz ?? 0) * 0.55;
+            } else {
+              d.vy = 0;
+              d.settled = true;
+            }
+          }
+        } else {
+          d.group.position.y=baseY + 0.16 + Math.sin(t*2.4+d.bobSeed)*0.03;
+          d.group.rotation.y+=dt*0.24;
+        }
       }
       if(droppedBombMesh){
         const baseY = droppedBomb ? droppedBomb.baseY : 0;
@@ -3291,19 +3505,21 @@ export default function Game() {
       dom.tAlive.textContent=String(tAliveCount);
 
       if(dom.ctDots){
-        dom.ctDots.replaceChildren();
+        if(dom.ctDots.children.length!==5){
+          for(let i=0;i<5;i++){ const pip=document.createElement('div'); pip.className='alive-pip ct active'; dom.ctDots.appendChild(pip); }
+        }
         for(let i=0;i<5;i++){
-          const pip=document.createElement('div');
-          pip.className=`alive-pip ct ${i<ctAliveCount?'active':'dead'}`;
-          dom.ctDots.appendChild(pip);
+          const want=`alive-pip ct ${i<ctAliveCount?'active':'dead'}`;
+          if(dom.ctDots.children[i].className!==want) dom.ctDots.children[i].className=want;
         }
       }
       if(dom.tDots){
-        dom.tDots.replaceChildren();
+        if(dom.tDots.children.length!==5){
+          for(let i=0;i<5;i++){ const pip=document.createElement('div'); pip.className='alive-pip t active'; dom.tDots.appendChild(pip); }
+        }
         for(let i=0;i<5;i++){
-          const pip=document.createElement('div');
-          pip.className=`alive-pip t ${i<tAliveCount?'active':'dead'}`;
-          dom.tDots.appendChild(pip);
+          const want=`alive-pip t ${i<tAliveCount?'active':'dead'}`;
+          if(dom.tDots.children[i].className!==want) dom.tDots.children[i].className=want;
         }
       }
       const w=activeWeapon();
@@ -3340,12 +3556,13 @@ export default function Game() {
           } else dom.specBar.style.display='none';
         } else dom.specBar.style.display='none';
       }
-      // Round history dots
-      if(dom.roundHist){
+      // Round history dots (only rebuild when history length changes — avoids 60Hz GC thrash!)
+      if(dom.roundHist && dom.roundHist.dataset.count !== String(state.roundHistory.length)){
+        dom.roundHist.dataset.count = String(state.roundHistory.length);
         dom.roundHist.replaceChildren();
         for(const rh of state.roundHistory.slice(-10)){
           const dot=document.createElement('div');
-          dot.style.cssText=`width:8px;height:8px;border-radius:50%;background:${rh.winner==='CT'?'#87b9ff':'#f0a366'};opacity:0.85;`;
+          dot.style.cssText=`width:8px;height:8px;border-radius:50%;background:${rh.winner==='CT'?'#00e5ff':'#ff9f1c'};opacity:0.9;`;
           dom.roundHist.appendChild(dot);
         }
       }
@@ -3463,8 +3680,10 @@ export default function Game() {
 
     function drawMinimap(){
       if(!dom.minimap) return;
+      if(dom.minimap.width !== MM_SIZE || dom.minimap.height !== MM_SIZE){
+        dom.minimap.width = MM_SIZE; dom.minimap.height = MM_SIZE;
+      }
       const ctx=dom.minimap.getContext('2d');if(!ctx)return;
-      dom.minimap.width = MM_SIZE; dom.minimap.height = MM_SIZE;
       ctx.clearRect(0,0,MM_SIZE,MM_SIZE);
 
       // Background with slight gradient
@@ -3731,7 +3950,19 @@ export default function Game() {
       (window as any).__SHARED_CHOKEPOINTS__ = _vSharedChokepoints;
       try {
         const now=performance.now();const dt=Math.min(0.05,(now-last)/1000);last=now;
-        if(adaptiveQuality.sampleFrame(dt)) renderer.setPixelRatio(adaptiveQuality.pixelRatio);
+        // Animate sky clouds, volumetric fog, water reflections, caustics, sirens & neon bloom
+        skyMat.uniforms.uTime.value += dt;
+        if (volumetricFog) volumetricFog.update(dt);
+        if (mapUpdateVisuals) mapUpdateVisuals(dt);
+        // Smoothly decay AI tactical danger heatmap over time
+        if (navDangerMap.size > 0 && tickCount % 15 === 0) {
+          for (const [k, v] of navDangerMap.entries()) {
+            const nextV = v - 0.65;
+            if (nextV <= 0.05) navDangerMap.delete(k);
+            else navDangerMap.set(k, nextV);
+          }
+        }
+        if(adaptiveQuality.sampleFrame(dt)) gameRenderer.setPixelRatio(adaptiveQuality.pixelRatio);
         if(state.started){
           updateSoundEvents(dt);
           // Multi: only host runs round logic. Singleplayer always updates.
@@ -3752,7 +3983,13 @@ export default function Game() {
             syncAnimation(b, movedDist / Math.max(0.001, dt), dt);
           }
           updateDroppedWeapons(dt);
-          updateHUD();
+          if (tickCount % 4 === 0) updateHUD();
+          else {
+            const spd=hspd(player.vel);
+            const ms=player.scoped?0:clamp(1+spd*0.12+player.recoilIdx*0.05+(player.onGround?0:0.45),1,2.2);
+            dom.crosshair.style.transform=`translate(-50%,-50%) scale(${ms})`;
+            dom.crosshair.style.opacity=player.scoped?'0':'1';
+          }
           
           if (isMultiplayerRef.current && now - lastPlayerBroadcast > 50) {
             lastPlayerBroadcast = now;
@@ -3802,10 +4039,21 @@ export default function Game() {
             });
           }
         }
+        if (!state.started) {
+          // Live cinematic lobby orbit camera over Custom City (Site A, Mid, Pool, Skyline)
+          const t = now * 0.00014;
+          const camX = Math.sin(t) * 28;
+          const camZ = Math.cos(t * 0.85) * 30;
+          const camY = 9.5 + Math.sin(t * 1.4) * 3.0;
+          camera.position.set(camX, camY, camZ);
+          camera.lookAt(Math.sin(t * 0.5) * 6, 2.2, Math.cos(t * 0.5) * 4);
+          if (typeof viewModel !== 'undefined' && viewModel) viewModel.visible = false;
+        }
         updateRemotePlayers(dt);
-        updateViewModel(dt);drawMinimap();
-        if (adaptiveQuality.sampleFrame(dt)) {
-          gameRenderer.setPixelRatio(adaptiveQuality.pixelRatio);
+        if (state.started) {
+          if (typeof viewModel !== 'undefined' && viewModel) viewModel.visible = true;
+          updateViewModel(dt);
+          if (tickCount % 3 === 0) drawMinimap();
         }
         gameRenderer.render(dt);animId=requestAnimationFrame(tick);
       } catch (err: any) {
@@ -3830,6 +4078,11 @@ export default function Game() {
       removeEventListener('resize',onResize);renderer.domElement.removeEventListener('click', onCanvasClick);audioSystem.stopBombBeep();audioSystem.stopAmbience();
       audioSystem.dispose();
       clearDroppedWeapons();
+      if (volumetricFog) {
+        scene.remove(volumetricFog.group);
+        volumetricFog.dispose();
+        volumetricFog = null;
+      }
       clearBombWorld();
       clearBots();
       bloodGeo.dispose();
@@ -3899,34 +4152,34 @@ export default function Game() {
   };
 
   return (
-    <div style={{position:'fixed',inset:0,background:'#0c0f12',color:'#f3eee2',fontFamily:'"Trebuchet MS","Arial Narrow",Arial,sans-serif',overflow:'hidden',userSelect:'none'}}>
+    <div style={{position:'fixed',inset:0,background:'#0a0c10',color:'var(--ink)',fontFamily:'var(--font-ui)',overflow:'hidden',userSelect:'none'}}>
       <div ref={containerRef} style={{position:'fixed',inset:0}} />
 
       {/* HUD */}
-      <div ref={hudRef} style={{position:'fixed',inset:0,pointerEvents:'none',color:'#f3eee2',textShadow:'0 1px 2px #000',display:'none'}}>
+      <div ref={hudRef} style={{position:'fixed',inset:0,pointerEvents:'none',color:'var(--ink)',display:'none'}}>
         {/* Crosshair */}
-        <div ref={crosshairRef} id="game-crosshair" style={{position:'absolute',left:'50%',top:'50%',width:28,height:28,transform:'translate(-50%,-50%)',filter:'drop-shadow(0 0 8px rgba(0,0,0,.4))'}} />
+        <div ref={crosshairRef} id="game-crosshair" style={{position:'absolute',left:'50%',top:'50%',width:28,height:28,transform:'translate(-50%,-50%)'}} />
         <div ref={hitmarkRef} id="game-hitmark" style={{position:'absolute',left:'50%',top:'50%',transform:'translate(-50%,-50%)',width:18,height:18,opacity:0,pointerEvents:'none'}} />
         <div ref={flashRef} style={{position:'absolute',inset:0,background:'#fff',opacity:0,pointerEvents:'none',transition:'opacity .2s'}} />
-        <div ref={damageRef} style={{position:'absolute',inset:0,boxShadow:'inset 0 0 120px rgba(255,0,0,0)',pointerEvents:'none',transition:'box-shadow .3s'}} />
+        <div ref={damageRef} style={{position:'absolute',inset:0,boxShadow:'inset 0 0 120px rgba(255,0,0,0)',pointerEvents:'none',transition:'box-shadow .25s'}} />
         <div ref={lowHpVignetteRef} className="low-hp-vignette" />
 
         {/* Killstreak Announcer Banner */}
         <div ref={killstreakRef} className="killstreak-banner">
           <div ref={killstreakTextRef} className="killstreak-text">DOUBLE KILL</div>
-          <div ref={killstreakSubRef} className="killstreak-sub">ELIMINATED BOT</div>
+          <div ref={killstreakSubRef} className="killstreak-sub">TARGET DOWN</div>
         </div>
 
-        {/* Round MVP Card */}
+        {/* Round MVP Slate */}
         <div ref={mvpCardRef} className="mvp-card-container">
-          <div className="mvp-title">★ ROUND MVP ★</div>
+          <div className="mvp-title">ROUND MVP</div>
           <div ref={mvpNameRef} className="mvp-name">PLAYER</div>
-          <div ref={mvpReasonRef} className="mvp-reason">FOR 3 ELIMINATIONS</div>
+          <div ref={mvpReasonRef} className="mvp-reason">3 ELIMINATIONS</div>
         </div>
 
         {/* Weapon Inspect Hint */}
         <div className="inspect-hint">
-          <span className="inspect-key">F</span> INSPECT WEAPON
+          <span className="inspect-key">F</span> INSPECT
         </div>
 
         {/* AWP Scope overlay */}
@@ -3939,411 +4192,406 @@ export default function Game() {
         </div>
 
         {/* Spectator bar */}
-        <div ref={specBarRef} style={{position:'absolute',bottom:'50%',left:'50%',transform:'translate(-50%,50%)',background:'linear-gradient(180deg,rgba(16,22,28,.94),rgba(8,12,18,.9))',padding:'10px 24px',border:'1px solid rgba(255,255,255,.12)',borderRadius:999,display:'none',fontSize:12,letterSpacing:'.18em',color:'#f4d89a',textAlign:'center',zIndex:5}} />
+        <div ref={specBarRef} style={{position:'absolute',bottom:'46%',left:'50%',transform:'translate(-50%,50%)',background:'var(--plate)',padding:'8px 20px',borderLeft:'3px solid var(--amber)',border:'1px solid var(--hairline)',display:'none',fontFamily:'var(--font-mono)',fontSize:11,letterSpacing:'.16em',color:'var(--amber)',textAlign:'center',zIndex:5}} />
 
-        {/* Top bar — Modern Esports CS2 HUD */}
-        <div className="esports-top-bar" style={{position:'absolute',top:14,left:'50%',transform:'translateX(-50%)',display:'flex',flexDirection:'column',alignItems:'center',gap:6,fontSize:13,letterSpacing:'.14em'}}>
-          <div style={{display:'flex',gap:10,alignItems:'stretch'}}>
-            {/* CT Team Side */}
-            <div className="team-badge ct-badge" style={{minWidth:140,background:'linear-gradient(135deg,rgba(16,28,48,.92),rgba(10,16,28,.95))',border:'1px solid rgba(0,229,255,.3)',boxShadow:'0 4px 20px rgba(0,180,255,.15)',borderRadius:16,padding:'8px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,backdropFilter:'blur(16px)'}}>
+        {/* Top Bar — Sharp Chamfered Tactical Match Strip */}
+        <div className="esports-top-bar" style={{position:'absolute',top:12,left:'50%',transform:'translateX(-50%)',display:'flex',flexDirection:'column',alignItems:'center',gap:5}}>
+          <div style={{display:'flex',gap:3,alignItems:'stretch'}}>
+            {/* CT Side */}
+            <div className="team-badge ct-badge ws-chamfer-tl" style={{minWidth:132,background:'var(--plate)',border:'1px solid var(--hairline)',borderTop:'3px solid var(--ct)',padding:'6px 12px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:10}}>
               <div>
-                <div style={{fontSize:9,color:'#00e5ff',letterSpacing:'.22em',fontWeight:800}}>DEFENDERS</div>
-                <div style={{display:'flex',alignItems:'baseline',gap:6}}>
-                  <div ref={ctAliveRef} style={{fontSize:28,fontWeight:900,lineHeight:1,color:'#00e5ff'}}>5</div>
-                  <div style={{fontSize:9,opacity:.5}}>ALIVE</div>
+                <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--ct)',letterSpacing:'.2em',fontWeight:700}}>CT</div>
+                <div style={{display:'flex',alignItems:'baseline',gap:5}}>
+                  <div ref={ctAliveRef} style={{fontFamily:'var(--font-display)',fontSize:28,fontWeight:900,lineHeight:0.95,color:'var(--ink)'}}>5</div>
+                  <div style={{fontFamily:'var(--font-mono)',fontSize:8,color:'var(--muted)'}}>UP</div>
                 </div>
-                <div ref={ctDotsRef} className="alive-pips-container" style={{display:'flex',gap:4,marginTop:4}} />
+                <div ref={ctDotsRef} className="alive-pips-container" style={{display:'flex',gap:3,marginTop:4}} />
               </div>
-              <div style={{fontSize:11,fontWeight:900,color:'#00e5ff',opacity:.75,border:'1px solid rgba(0,229,255,.35)',borderRadius:6,padding:'2px 7px'}}>CT</div>
+              <span ref={ctScoreRef} style={{fontFamily:'var(--font-display)',color:'var(--ct)',fontWeight:900,fontSize:34,lineHeight:0.9}}>0</span>
             </div>
 
-            {/* Match Timer & Score Center */}
-            <div className="match-center-plaque" style={{minWidth:190,background:'linear-gradient(180deg,rgba(18,22,30,.94),rgba(10,12,18,.96))',border:'1px solid rgba(255,255,255,.12)',borderRadius:16,padding:'8px 18px',textAlign:'center',boxShadow:'0 4px 24px rgba(0,0,0,.5)',backdropFilter:'blur(16px)'}}>
-              <div ref={phaseRef} className="match-phase-badge" style={{fontSize:9,color:'#f4d89a',letterSpacing:'.25em',fontWeight:800,marginBottom:3}}>BUY TIME</div>
-              <div ref={timerRef} className="match-timer" style={{fontSize:32,fontWeight:900,color:'#f4d89a',lineHeight:1,fontVariantNumeric:'tabular-nums'}}>0:00</div>
-              <div style={{display:'flex',justifyContent:'center',alignItems:'center',gap:12,marginTop:5}}>
-                <span ref={ctScoreRef} style={{color:'#00e5ff',fontWeight:900,fontSize:18}}>0</span>
-                <span style={{opacity:.4,fontSize:9,letterSpacing:'.18em'}}>FIRST TO 8</span>
-                <span ref={tScoreRef} style={{color:'#ffa000',fontWeight:900,fontSize:18}}>0</span>
-              </div>
+            {/* Clock Center */}
+            <div className="match-center-plaque" style={{minWidth:146,background:'#0a0d11',border:'1px solid var(--hairline)',borderTop:'3px solid var(--amber)',padding:'6px 14px',textAlign:'center'}}>
+              <div ref={phaseRef} className="match-phase-badge" style={{fontFamily:'var(--font-mono)',fontSize:8,color:'var(--amber)',letterSpacing:'.24em',fontWeight:700,marginBottom:2}}>BUY PHASE</div>
+              <div ref={timerRef} className="match-timer" style={{fontFamily:'var(--font-mono)',fontSize:24,fontWeight:800,color:'var(--ink)',lineHeight:1.05,fontVariantNumeric:'tabular-nums'}}>0:00</div>
+              <div style={{fontFamily:'var(--font-mono)',fontSize:8,color:'var(--muted)',letterSpacing:'.16em',marginTop:3}}>FT8 // {mapRadarName}</div>
             </div>
 
-            {/* T Team Side */}
-            <div className="team-badge t-badge" style={{minWidth:140,background:'linear-gradient(135deg,rgba(48,24,14,.92),rgba(28,14,8,.95))',border:'1px solid rgba(255,160,0,.3)',boxShadow:'0 4px 20px rgba(255,140,0,.15)',borderRadius:16,padding:'8px 14px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,backdropFilter:'blur(16px)'}}>
-              <div style={{fontSize:11,fontWeight:900,color:'#ffa000',opacity:.75,border:'1px solid rgba(255,160,0,.35)',borderRadius:6,padding:'2px 7px'}}>T</div>
+            {/* T Side */}
+            <div className="team-badge t-badge ws-chamfer" style={{minWidth:132,background:'var(--plate)',border:'1px solid var(--hairline)',borderTop:'3px solid var(--t)',padding:'6px 12px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:10}}>
+              <span ref={tScoreRef} style={{fontFamily:'var(--font-display)',color:'var(--t)',fontWeight:900,fontSize:34,lineHeight:0.9}}>0</span>
               <div style={{textAlign:'right'}}>
-                <div style={{fontSize:9,color:'#ffa000',letterSpacing:'.22em',fontWeight:800}}>ATTACKERS</div>
-                <div style={{display:'flex',alignItems:'baseline',justifyContent:'flex-end',gap:6}}>
-                  <div style={{fontSize:9,opacity:.5}}>ALIVE</div>
-                  <div ref={tAliveRef} style={{fontSize:28,fontWeight:900,lineHeight:1,color:'#ffa000'}}>5</div>
+                <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--t)',letterSpacing:'.2em',fontWeight:700}}>T</div>
+                <div style={{display:'flex',alignItems:'baseline',justifyContent:'flex-end',gap:5}}>
+                  <div style={{fontFamily:'var(--font-mono)',fontSize:8,color:'var(--muted)'}}>UP</div>
+                  <div ref={tAliveRef} style={{fontFamily:'var(--font-display)',fontSize:28,fontWeight:900,lineHeight:0.95,color:'var(--ink)'}}>5</div>
                 </div>
-                <div ref={tDotsRef} className="alive-pips-container" style={{display:'flex',gap:4,marginTop:4,justifyContent:'flex-end'}} />
+                <div ref={tDotsRef} className="alive-pips-container" style={{display:'flex',gap:3,marginTop:4,justifyContent:'flex-end'}} />
               </div>
             </div>
           </div>
-          {/* Round history dots */}
-          <div ref={roundHistRef} style={{display:'flex',gap:4,padding:'4px 10px',background:'rgba(8,10,14,.85)',borderRadius:999,border:'1px solid rgba(255,255,255,.08)',backdropFilter:'blur(8px)'}} />
+          {/* Round history ticks */}
+          <div ref={roundHistRef} style={{display:'flex',gap:4,padding:'3px 8px',background:'rgba(10,13,17,0.82)',border:'1px solid rgba(255,255,255,0.08)'}} />
         </div>
 
-        {/* Minimap — top-left corner (CS2-style) */}
-        <div style={{position:'absolute',top:14,left:14,borderRadius:14,overflow:'hidden',border:'1px solid rgba(0,229,255,.25)',boxShadow:'0 8px 32px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.4)',background:'rgba(6,8,12,0.95)',backdropFilter:'blur(16px)'}}>
-          <canvas ref={minimapRef} width={220} height={220} style={{display:'block',borderRadius:13}} />
-          <div style={{position:'absolute',top:6,left:8,fontSize:8,letterSpacing:'.2em',color:'#00e5ff',fontWeight:700,textTransform:'uppercase'}}>RADAR GRID</div>
-          <div style={{position:'absolute',top:5,right:8,fontSize:8,letterSpacing:'.12em',color:'rgba(255,255,255,.4)',fontWeight:600}}>{mapRadarName}</div>
+        {/* Radar — top-left corner, crisp steel corner frame */}
+        <div className="ws-chamfer" style={{position:'absolute',top:12,left:12,overflow:'hidden',border:'1px solid var(--hairline)',borderLeft:'3px solid var(--amber)',background:'rgba(8,10,14,0.92)'}}>
+          <canvas ref={minimapRef} width={220} height={220} style={{display:'block'}} />
+          <div style={{position:'absolute',top:5,left:7,fontFamily:'var(--font-mono)',fontSize:8,letterSpacing:'.18em',color:'var(--amber)',fontWeight:700}}>RADAR // {mapRadarName}</div>
         </div>
 
         {/* Killfeed */}
-        <div ref={killfeedRef} style={{position:'absolute',top:14,right:16,display:'flex',flexDirection:'column',gap:5,fontSize:11,alignItems:'flex-end'}} />
+        <div ref={killfeedRef} style={{position:'absolute',top:12,right:14,display:'flex',flexDirection:'column',gap:4,alignItems:'flex-end'}} />
 
-        {/* Bomb / player tag strip — below minimap */}
-        <div style={{position:'absolute',top:248,left:16,display:'flex',flexDirection:'column',gap:6}}>
-          <div ref={bombIconRef} style={{background:'linear-gradient(180deg,rgba(46,34,22,.96),rgba(18,16,14,.9))',padding:'7px 13px',border:'1px solid rgba(232,195,106,.25)',borderRadius:999,fontSize:10,color:'#f4d89a',display:'none',letterSpacing:'.22em'}}>◆ BOMB</div>
-          <div ref={playerTagRef} style={{background:'linear-gradient(180deg,rgba(18,24,32,.9),rgba(10,13,18,.84))',padding:'5px 12px',border:'1px solid rgba(255,255,255,.07)',borderRadius:999,fontSize:10,letterSpacing:'.2em',opacity:.82}}></div>
+        {/* Bomb / player tag strip */}
+        <div style={{position:'absolute',top:244,left:12,display:'flex',flexDirection:'column',gap:4}}>
+          <div ref={bombIconRef} style={{background:'var(--plate)',padding:'5px 11px',borderLeft:'3px solid var(--danger)',border:'1px solid rgba(230,57,70,0.45)',fontFamily:'var(--font-mono)',fontSize:10,fontWeight:700,color:'var(--amber)',display:'none',letterSpacing:'.18em'}}>C4</div>
+          <div ref={playerTagRef} style={{background:'rgba(10,13,17,0.82)',padding:'4px 10px',borderLeft:'2px solid rgba(255,255,255,0.35)',fontFamily:'var(--font-mono)',fontSize:9,letterSpacing:'.18em',color:'var(--ink)'}} />
         </div>
 
         {/* Defuse bar */}
-        <div ref={defuseRef} style={{position:'absolute',left:'50%',bottom:'30%',transform:'translateX(-50%)',background:'linear-gradient(180deg,rgba(18,30,44,.97),rgba(8,14,20,.93))',padding:'12px 20px',border:'1px solid rgba(135,185,255,.4)',borderRadius:14,display:'none',fontSize:12,color:'#87b9ff',letterSpacing:'.18em',textAlign:'center'}}>
-          ⚙ DEFUSING…
-          <div style={{marginTop:8,height:7,width:240,background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
-            <div ref={defuseBarRef} style={{height:'100%',background:'linear-gradient(90deg,#87b9ff,#a8d0ff)',width:'0%',transition:'width .1s linear'}} />
+        <div ref={defuseRef} className="ws-chamfer" style={{position:'absolute',left:'50%',bottom:'30%',transform:'translateX(-50%)',background:'var(--plate)',padding:'10px 18px',border:'1px solid var(--hairline)',borderLeft:'4px solid var(--ct)',display:'none',fontFamily:'var(--font-mono)',fontSize:11,fontWeight:700,color:'var(--ct)',letterSpacing:'.2em',textAlign:'center'}}>
+          DEFUSING C4
+          <div style={{marginTop:7,height:6,width:240,background:'rgba(255,255,255,0.1)',overflow:'hidden'}}>
+            <div ref={defuseBarRef} style={{height:'100%',background:'var(--ct)',width:'0%',transition:'width .08s linear'}} />
           </div>
         </div>
 
-        {/* Plant bar (T-side player) */}
-        <div ref={plantRef} style={{position:'absolute',left:'50%',bottom:'30%',transform:'translateX(-50%)',background:'linear-gradient(180deg,rgba(44,26,18,.97),rgba(20,12,8,.93))',padding:'12px 20px',border:'1px solid rgba(240,163,102,.4)',borderRadius:14,display:'none',fontSize:12,color:'#f0a366',letterSpacing:'.18em',textAlign:'center'}}>
-          ◆ PLANTING…
-          <div style={{marginTop:8,height:7,width:240,background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
-            <div ref={plantBarRef} style={{height:'100%',background:'linear-gradient(90deg,#f0a366,#ffcf8a)',width:'0%',transition:'width .1s linear'}} />
+        {/* Plant bar */}
+        <div ref={plantRef} className="ws-chamfer" style={{position:'absolute',left:'50%',bottom:'30%',transform:'translateX(-50%)',background:'var(--plate)',padding:'10px 18px',border:'1px solid var(--hairline)',borderLeft:'4px solid var(--t)',display:'none',fontFamily:'var(--font-mono)',fontSize:11,fontWeight:700,color:'var(--t)',letterSpacing:'.2em',textAlign:'center'}}>
+          PLANTING C4
+          <div style={{marginTop:7,height:6,width:240,background:'rgba(255,255,255,0.1)',overflow:'hidden'}}>
+            <div ref={plantBarRef} style={{height:'100%',background:'var(--t)',width:'0%',transition:'width .08s linear'}} />
           </div>
         </div>
 
         {/* Action prompt */}
-        <div ref={actionPromptRef} style={{position:'absolute',left:'50%',bottom:'22%',transform:'translateX(-50%)',background:'linear-gradient(180deg,rgba(16,22,28,.96),rgba(10,12,17,.9))',padding:'9px 18px',border:'1px solid rgba(255,255,255,.1)',borderRadius:999,display:'none',fontSize:11,letterSpacing:'.18em',color:'#f4d89a'}} />
+        <div ref={actionPromptRef} style={{position:'absolute',left:'50%',bottom:'22%',transform:'translateX(-50%)',background:'var(--plate)',padding:'7px 16px',border:'1px solid var(--hairline)',borderLeft:'3px solid var(--amber)',display:'none',fontFamily:'var(--font-mono)',fontSize:10,fontWeight:700,letterSpacing:'.16em',color:'var(--amber)'}} />
 
         {/* Scoreboard */}
         <div ref={scoreboardRef} className="game-scoreboard" style={{display:'none'}} />
 
-        {/* Bottom HUD — Esports Glassmorphic Survival & Weapon Cards */}
-        <div style={{position:'absolute',bottom:20,left:20,right:20,display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:16}}>
-          {/* Survival & Economy Card */}
-          <div className="hud-glass-card survival-card" style={{display:'flex',flexDirection:'column',gap:9,minWidth:230,background:'linear-gradient(135deg,rgba(14,20,28,.88),rgba(8,11,16,.94))',border:'1px solid rgba(255,255,255,.12)',borderRadius:18,padding:'14px 18px',boxShadow:'0 12px 32px rgba(0,0,0,.6)',backdropFilter:'blur(16px)'}}>
-            {/* Health Row */}
-            <div>
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
-                <span style={{fontSize:9,letterSpacing:'.25em',fontWeight:800,color:'rgba(255,255,255,.45)'}}>+ HEALTH</span>
-                <span ref={hpRef} style={{color:'#34d399',fontSize:32,fontWeight:900,lineHeight:1,fontVariantNumeric:'tabular-nums'}}>100</span>
+        {/* Bottom HUD — Stark Chamfered Steel Telemetry Plates */}
+        <div style={{position:'absolute',bottom:16,left:16,right:16,display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:16}}>
+          {/* Health / Armor / Cash */}
+          <div className="ws-chamfer" style={{display:'flex',alignItems:'stretch',gap:16,background:'var(--plate)',border:'1px solid var(--hairline)',borderLeft:'4px solid var(--amber)',padding:'10px 18px'}}>
+            <div style={{minWidth:96}}>
+              <div style={{display:'flex',alignItems:'baseline',justifyContent:'space-between',gap:8}}>
+                <span style={{fontFamily:'var(--font-mono)',fontSize:9,letterSpacing:'.18em',color:'var(--muted)',fontWeight:700}}>HP</span>
+                <span ref={hpRef} style={{fontFamily:'var(--font-display)',color:'#34d399',fontSize:40,fontWeight:900,lineHeight:0.88,fontVariantNumeric:'tabular-nums'}}>100</span>
               </div>
-              <div style={{height:5,width:'100%',background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
-                <div ref={hpBarRef} style={{height:'100%',width:'100%',background:'linear-gradient(90deg,#10b981,#34d399)',borderRadius:999,transition:'width .15s ease, background .3s'}} />
-              </div>
-            </div>
-
-            {/* Armor Row */}
-            <div>
-              <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:4}}>
-                <span style={{fontSize:9,letterSpacing:'.22em',fontWeight:700,color:'rgba(255,255,255,.45)'}}>🛡 ARMOR</span>
-                <span ref={armorRef} style={{color:'#93c5fd',fontSize:12,fontWeight:700}}>0%</span>
-              </div>
-              <div style={{height:4,width:'100%',background:'rgba(255,255,255,.08)',borderRadius:999,overflow:'hidden'}}>
-                <div ref={armorBarRef} style={{height:'100%',width:'0%',background:'linear-gradient(90deg,#3b82f6,#60a5fa)',borderRadius:999,transition:'width .15s ease'}} />
+              <div style={{height:4,width:'100%',background:'rgba(255,255,255,0.1)',marginTop:6}}>
+                <div ref={hpBarRef} style={{height:'100%',width:'100%',background:'#34d399',transition:'width .12s ease'}} />
               </div>
             </div>
-
-            {/* Economy Badge */}
-            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginTop:2,paddingTop:6,borderTop:'1px solid rgba(255,255,255,.06)'}}>
-              <span style={{fontSize:9,letterSpacing:'.22em',opacity:.5,fontWeight:700}}>CREDITS</span>
-              <div style={{fontSize:20,fontWeight:900,color:'#fcd34d',letterSpacing:'.04em'}}>
+            <div style={{width:1,background:'var(--hairline)'}} />
+            <div style={{minWidth:88}}>
+              <div style={{display:'flex',alignItems:'baseline',justifyContent:'space-between',gap:8}}>
+                <span style={{fontFamily:'var(--font-mono)',fontSize:9,letterSpacing:'.18em',color:'var(--muted)',fontWeight:700}}>AP</span>
+                <span ref={armorRef} style={{fontFamily:'var(--font-mono)',color:'#7dc4ff',fontSize:11,fontWeight:700}}>0%</span>
+              </div>
+              <div style={{height:4,width:'100%',background:'rgba(255,255,255,0.1)',marginTop:6}}>
+                <div ref={armorBarRef} style={{height:'100%',width:'0%',background:'var(--ct)',transition:'width .12s ease'}} />
+              </div>
+              <div style={{marginTop:10,fontFamily:'var(--font-mono)',fontSize:15,fontWeight:800,color:'var(--amber)',letterSpacing:'.04em'}}>
                 $<span ref={moneyRef}>800</span>
               </div>
             </div>
           </div>
 
-          {/* Weapon & Ammo Card */}
-          <div className="hud-glass-card weapon-card" style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:6,minWidth:210,background:'linear-gradient(135deg,rgba(14,20,28,.88),rgba(8,11,16,.94))',border:'1px solid rgba(255,255,255,.12)',borderRadius:18,padding:'14px 18px',boxShadow:'0 12px 32px rgba(0,0,0,.6)',backdropFilter:'blur(16px)'}}>
-            <div ref={weaponNameRef} style={{textAlign:'right',fontSize:11,fontWeight:800,letterSpacing:'.24em',color:'#f4d89a',textTransform:'uppercase'}}>KNIFE</div>
+          {/* Weapon / Ammo */}
+          <div className="ws-chamfer-tl" style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:2,minWidth:186,background:'var(--plate)',border:'1px solid var(--hairline)',borderRight:'4px solid var(--ink)',padding:'10px 18px'}}>
+            <div ref={weaponNameRef} style={{fontFamily:'var(--font-mono)',fontSize:10,fontWeight:700,letterSpacing:'.2em',color:'var(--amber)',textTransform:'uppercase'}}>KNIFE</div>
             <div style={{display:'flex',alignItems:'baseline',gap:6}}>
-              <span ref={ammoPrimaryRef} style={{fontSize:40,fontWeight:900,lineHeight:1,color:'#f3eee2',fontVariantNumeric:'tabular-nums'}}>—</span>
-              <span style={{fontSize:18,opacity:.4,fontWeight:600}}>/</span>
-              <small ref={ammoReserveRef} style={{fontSize:18,opacity:.7,fontWeight:700,color:'#cbd5e1'}} />
+              <span ref={ammoPrimaryRef} style={{fontFamily:'var(--font-display)',fontSize:48,fontWeight:900,lineHeight:0.86,color:'var(--ink)',fontVariantNumeric:'tabular-nums'}}>—</span>
+              <span style={{fontFamily:'var(--font-mono)',fontSize:14,color:'var(--muted)'}}>/</span>
+              <small ref={ammoReserveRef} style={{fontFamily:'var(--font-mono)',fontSize:16,fontWeight:700,color:'var(--muted)'}} />
             </div>
           </div>
         </div>
 
         {/* Buy menu */}
-        <div ref={buyRef} style={{position:'absolute',left:'50%',top:'50%',transform:'translate(-50%,-50%)',background:'linear-gradient(180deg,rgba(16,21,28,.97),rgba(9,11,15,.95))',border:'1px solid rgba(255,255,255,.09)',borderRadius:24,padding:26,width:'min(660px,calc(100vw - 28px))',maxHeight:'min(78vh,760px)',overflow:'auto',display:'none',pointerEvents:'auto'}}>
-          <h2 style={{margin:'0 0 3px 0',letterSpacing:'.28em',color:'#f4d89a',fontSize:14}}>BUY MENU</h2>
-          <div style={{fontSize:10,opacity:.62,letterSpacing:'.18em',marginBottom:18}}>FREEZE TIME — PRESS B TO CLOSE</div>
-          <div ref={buyGridRef} style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:7}} />
-          <div style={{marginTop:14,fontSize:10,opacity:.52,textAlign:'center',letterSpacing:'.18em'}}>[ 1-9 ] buy · [ B ] close · [ R ] reload · [ G ] drop · [ E ] interact</div>
+        <div ref={buyRef} className="ws-chamfer" style={{position:'absolute',left:'50%',top:'50%',transform:'translate(-50%,-50%)',background:'rgba(10,13,17,0.96)',border:'1px solid var(--hairline)',borderTop:'4px solid var(--amber)',padding:22,width:'min(660px,calc(100vw - 28px))',maxHeight:'min(78vh,740px)',overflow:'auto',display:'none',pointerEvents:'auto'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:14,paddingBottom:10,borderBottom:'1px solid var(--hairline)'}}>
+            <h2 style={{margin:0,fontFamily:'var(--font-display)',letterSpacing:'.14em',color:'var(--ink)',fontSize:28,fontWeight:900,lineHeight:1}}>ARMORY // BUY</h2>
+            <span style={{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--amber)',letterSpacing:'.16em'}}>[ B ] CLOSE</span>
+          </div>
+          <div ref={buyGridRef} style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}} />
+          <div style={{marginTop:14,paddingTop:10,borderTop:'1px solid var(--hairline)',fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',display:'flex',justifyContent:'space-between',letterSpacing:'.14em'}}>
+            <span>[1-9] BUY</span><span>[R] RELOAD</span><span>[G] DROP</span><span>[E] USE</span><span>[F] INSPECT</span>
+          </div>
         </div>
 
         {/* Round end */}
-        <div ref={roundEndRef} style={{position:'absolute',left:'50%',top:'26%',transform:'translate(-50%,-50%)',background:'linear-gradient(180deg,rgba(16,22,30,.97),rgba(10,12,16,.95))',padding:'26px 50px',border:'1px solid rgba(255,255,255,.09)',borderRadius:22,textAlign:'center',display:'none',fontSize:26,letterSpacing:'.24em'}}>
-          <div ref={roundWinnerRef}>CT WIN</div>
-          <div ref={roundReasonRef} style={{fontSize:11,opacity:.68,marginTop:7,letterSpacing:'.18em'}} />
+        <div ref={roundEndRef} className="ws-chamfer" style={{position:'absolute',left:'50%',top:'24%',transform:'translate(-50%,-50%)',background:'rgba(10,13,17,0.95)',padding:'18px 44px',border:'1px solid var(--hairline)',borderTop:'4px solid var(--amber)',textAlign:'center',display:'none'}}>
+          <div ref={roundWinnerRef} style={{fontFamily:'var(--font-display)',fontSize:42,fontWeight:900,letterSpacing:'.16em',lineHeight:1}}>CT WIN</div>
+          <div ref={roundReasonRef} style={{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--muted)',marginTop:6,letterSpacing:'.2em',textTransform:'uppercase'}} />
         </div>
       </div>
 
-      {/* ── LOBBY SCREEN ─────────────────────────────────────────────────────── */}
+      {/* ── CUSTOM TACTICAL LOBBY OVER LIVE 3D CITY ─────────────────────────── */}
       {lobbyOpen && (
-        <div style={{position:'fixed',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:24,
-          background:'radial-gradient(ellipse at 50% 0%,rgba(30,50,80,.55) 0%,transparent 60%),radial-gradient(ellipse at 80% 100%,rgba(80,30,10,.4) 0%,transparent 55%),linear-gradient(160deg,#08090d 0%,#0c0e14 50%,#0a0d11 100%)',
-          backgroundSize:'100% 100%',zIndex:100,pointerEvents:'auto'}}>
+        <div className="ws-lobby-overlay">
+          <div className="ws-scanline" />
+          <div className="ws-hazard-bar" />
 
-          {/* Decorative grid lines */}
-          <div style={{position:'absolute',inset:0,backgroundImage:'linear-gradient(rgba(255,255,255,.018) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.018) 1px,transparent 1px)',backgroundSize:'48px 48px',pointerEvents:'none'}} />
-
-          {/* Main card */}
-          <div className="game-lobby-card" style={{position:'relative',maxWidth:860,width:'100%',background:'linear-gradient(160deg,rgba(18,23,32,.92),rgba(12,14,20,.96))',border:'1px solid rgba(255,255,255,.09)',borderRadius:28,padding:'40px 44px 36px',boxShadow:'0 40px 100px rgba(0,0,0,.6)',backdropFilter:'blur(18px)'}}>
-
-            {/* Logo */}
-            <div style={{textAlign:'center',marginBottom:32}}>
-              <div style={{fontSize:11,letterSpacing:'.55em',color:'rgba(255,255,255,.38)',marginBottom:8,textTransform:'uppercase'}}>{mapTagline}</div>
-              <h1 style={{margin:0,fontSize:'clamp(44px,7vw,78px)',fontWeight:900,letterSpacing:'.1em',lineHeight:.95,
-                background:'linear-gradient(135deg,#f5e8c8 10%,#d9ab5a 50%,#f5e8c8 90%)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text',textTransform:'uppercase'}}>
-                {mapName}
-              </h1>
+          {/* Left-docked asymmetric command rail */}
+          <div className="ws-rail">
+            <div className="ws-brand-kicker">TACTICAL 5V5 DEFUSAL</div>
+            <h1 className="ws-brand-title">
+              WEB<span>SHOOTER</span>
+              <br />
+              3D
+            </h1>
+            <div className="ws-brand-meta">
+              <span>{mapName}</span>
+              <span className="ws-brand-sep" />
+              <span>FIRST TO 8</span>
+              <span className="ws-brand-sep" />
+              <span>PBR + AI V2</span>
             </div>
 
             {!mapLoaded && (
-              <div style={{marginTop: 32, textAlign: 'center'}}>
-                <div style={{fontSize: 10, letterSpacing: '0.3em', color: 'rgba(255,255,255,0.4)', marginBottom: 16, textTransform: 'uppercase'}}>
-                  {loadingStatus}
+              <div style={{width:'100%'}}>
+                <div style={{display:'flex',justifyContent:'space-between',fontFamily:'var(--font-mono)',fontSize:10,letterSpacing:'0.2em',color:'var(--amber)',marginBottom:8}}>
+                  <span>{loadingStatus}</span>
+                  <span>{loadingProgress}%</span>
                 </div>
-                <div style={{width: '100%', height: 6, background: 'rgba(255,255,255,0.05)', borderRadius: 3, overflow: 'hidden', border: '1px solid rgba(255,255,255,0.05)'}}>
-                  <div style={{width: `${loadingProgress}%`, height: '100%', background: 'linear-gradient(90deg, #d9ab5a, #f5e8c8)', transition: 'width 0.4s cubic-bezier(0.1, 0, 0.2, 1)'}} />
+                <div style={{width:'100%',height:4,background:'rgba(255,255,255,0.12)'}}>
+                  <div style={{width:`${loadingProgress}%`,height:'100%',background:'var(--amber)',transition:'width 0.25s linear'}} />
                 </div>
-                <div style={{marginTop: 12, fontSize: 11, fontWeight: 800, color: '#f5e8c8', letterSpacing: '0.1em'}}>{loadingProgress}%</div>
               </div>
             )}
 
             {mapLoaded && (
-              <>
+              <div style={{width:'100%'}}>
                 {menuState === 'mode' && (
-                  <div style={{textAlign:'center'}}>
-                    <div style={{marginBottom:32, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20}}>
-                      <button className="game-buybtn" style={{padding: '30px', fontSize: 18, justifyContent: 'center'}} onClick={() => setMenuState('single-setup')}>
-                        SINGLEPLAYER
-                      </button>
-                      <button className="game-buybtn" style={{padding: '30px', fontSize: 18, justifyContent: 'center'}} onClick={() => setMenuState('multi-home')}>
-                        MULTIPLAYER
-                      </button>
+                  <div>
+                    <button className="ws-nav-btn" onClick={() => setMenuState('single-setup')}>
+                      <span>PLAY</span>
+                      <small>5V5 VS AI →</small>
+                    </button>
+                    <button className="ws-nav-btn secondary" onClick={() => setMenuState('multi-home')}>
+                      <span>MULTIPLAYER</span>
+                      <small>P2P ROOM →</small>
+                    </button>
+                    <div style={{marginTop:20,fontFamily:'var(--font-mono)',fontSize:10,color:'var(--muted)',letterSpacing:'0.14em',display:'flex',flexWrap:'wrap',gap:'6px 14px'}}>
+                      <span>[WASD] MOVE</span>
+                      <span>[SHIFT] WALK</span>
+                      <span>[B] BUY</span>
+                      <span>[F] INSPECT</span>
+                      <span>[TAB] SCORE</span>
                     </div>
-                    <div style={{fontSize:10,letterSpacing:'.38em',color:'rgba(255,255,255,.34)'}}>CHOOSE YOUR EXPERIENCE</div>
                   </div>
                 )}
 
                 {menuState === 'single-setup' && (
-                  <div style={{textAlign:'center'}}>
-                    <div style={{marginBottom:20}}>
-                       <input
-                        type="text"
-                        maxLength={20}
-                        placeholder="Player Name..."
-                        value={username}
-                        onChange={e => setUsername(e.target.value)}
-                        onKeyDown={e => { if(e.key==='Enter') handleEnterMatch(false); }}
-                        style={{width:'100%', maxWidth: 300, boxSizing:'border-box',background:'rgba(255,255,255,.05)',border:'1px solid rgba(255,255,255,.12)',borderRadius:12,color:'#f3eee2',fontFamily:'inherit',fontSize:14,fontWeight:600,letterSpacing:'.08em',padding:'13px 16px',outline:'none',textAlign:'center', marginBottom: 20}}
-                      />
+                  <div>
+                    <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.2em',marginBottom:6}}>CALLSIGN</div>
+                    <input
+                      className="ws-input"
+                      type="text"
+                      maxLength={20}
+                      placeholder="OPERATOR"
+                      value={username}
+                      onChange={e => setUsername(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleEnterMatch(false); }}
+                      style={{marginBottom:16}}
+                    />
+
+                    <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.2em',marginBottom:6}}>FACTION</div>
+                    <div style={{display:'flex',gap:8,marginBottom:18}}>
+                      <button className={`ws-side-btn ${chosenTeam === 'CT' ? 'active-ct' : ''}`} onClick={() => setChosenTeam('CT')}>
+                        CT // DEFUSE
+                      </button>
+                      <button className={`ws-side-btn ${chosenTeam === 'T' ? 'active-t' : ''}`} onClick={() => setChosenTeam('T')}>
+                        T // PLANT
+                      </button>
                     </div>
 
-                    <div style={{marginBottom: 20}}>
-                       <div style={{fontSize: 9, opacity: 0.5, letterSpacing: '0.2em', marginBottom: 10}}>SIDE PREFERENCE</div>
-                       <div style={{display: 'flex', justifyContent: 'center', gap: 10}}>
-                          <button className="game-buybtn" style={{width: 120, fontSize: 10, justifyContent: 'center', background: chosenTeam === 'CT' ? 'rgba(135,185,255,0.2)' : 'transparent', borderColor: chosenTeam === 'CT' ? '#87b9ff' : 'rgba(255,255,255,0.1)'}} onClick={() => setChosenTeam('CT')}>CT</button>
-                          <button className="game-buybtn" style={{width: 120, fontSize: 10, justifyContent: 'center', background: chosenTeam === 'T' ? 'rgba(240,163,102,0.2)' : 'transparent', borderColor: chosenTeam === 'T' ? '#f0a366' : 'rgba(255,255,255,0.1)'}} onClick={() => setChosenTeam('T')}>T</button>
-                       </div>
-                    </div>
-                    <button className="game-buybtn" style={{padding: '15px', justifyContent: 'center', maxWidth: 300, margin: '0 auto'}} onClick={() => handleEnterMatch(false)}>
-                      START MATCH
+                    <button className="ws-nav-btn" onClick={() => handleEnterMatch(false)}>
+                      <span>DEPLOY</span>
+                      <small>ENTER MATCH →</small>
                     </button>
-                    <div style={{marginTop: 20}}>
-                      <button style={{background:'none', border:'none', color:'rgba(255,255,255,0.4)', cursor:'pointer', fontSize:11, letterSpacing: '0.2em'}} onClick={() => setMenuState('mode')}>BACK</button>
+                    <div style={{marginTop:8}}>
+                      <button className="ws-back-btn" onClick={() => setMenuState('mode')}>← BACK</button>
                     </div>
                   </div>
                 )}
 
                 {menuState === 'multi-home' && (
-                  <div style={{textAlign:'center'}}>
-                    <div style={{marginBottom:20}}>
-                       <input
-                        type="text"
-                        maxLength={20}
-                        placeholder="Player Name..."
-                        value={username}
-                        onChange={e => setUsername(e.target.value)}
-                        style={{width:'100%', maxWidth: 300, boxSizing:'border-box',background:'rgba(255,255,255,.05)',border:'1px solid rgba(255,255,255,.12)',borderRadius:12,color:'#f3eee2',fontFamily:'inherit',fontSize:14,fontWeight:600,letterSpacing:'.08em',padding:'13px 16px',outline:'none',textAlign:'center', marginBottom: 20}}
-                      />
+                  <div>
+                    <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.2em',marginBottom:6}}>CALLSIGN</div>
+                    <input
+                      className="ws-input"
+                      type="text"
+                      maxLength={20}
+                      placeholder="OPERATOR"
+                      value={username}
+                      onChange={e => setUsername(e.target.value)}
+                      style={{marginBottom:16}}
+                    />
+                    <button className="ws-nav-btn" onClick={() => setMenuState('create')}>
+                      <span>HOST ROOM</span>
+                      <small>CREATE →</small>
+                    </button>
+                    <button className="ws-nav-btn secondary" onClick={() => setMenuState('join')}>
+                      <span>JOIN ROOM</span>
+                      <small>BY CODE →</small>
+                    </button>
+                    <div style={{marginTop:8}}>
+                      <button className="ws-back-btn" onClick={() => setMenuState('mode')}>← BACK</button>
                     </div>
-                    <div style={{marginBottom:32, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20}}>
-                      <button className="game-buybtn" style={{padding: '20px', justifyContent: 'center'}} onClick={() => setMenuState('create')}>
-                        CREATE ROOM
-                      </button>
-                      <button className="game-buybtn" style={{padding: '20px', justifyContent: 'center'}} onClick={() => setMenuState('join')}>
-                        JOIN ROOM
-                      </button>
-                    </div>
-                    <button style={{background:'none', border:'none', color:'rgba(255,255,255,0.4)', cursor:'pointer', fontSize:11, letterSpacing: '0.2em'}} onClick={() => setMenuState('mode')}>BACK</button>
                   </div>
                 )}
 
                 {menuState === 'create' && (
-                  <div style={{textAlign:'center'}}>
-                    <h3 style={{letterSpacing: '0.2em', marginBottom: 20}}>ROOM SETTINGS</h3>
-                    <div style={{marginBottom:28, display: 'flex', justifyContent: 'center', gap: 20}}>
-                      <div>
-                        <label style={{display:'block', fontSize: 9, opacity: 0.5, marginBottom: 5}}>TEAM SIZE</label>
-                        <select value={roomSettings.teamSize} onChange={e => setRoomSettings({...roomSettings, teamSize: parseInt(e.target.value)})} style={{background: '#1a1e24', color: '#fff', border: '1px solid #333', padding: '10px', borderRadius: 8}}>
-                          {[1,2,3,4,5].map(n => <option key={n} value={n}>{n}v{n}</option>)}
+                  <div>
+                    <div style={{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--amber)',letterSpacing:'0.22em',marginBottom:12}}>MATCH CONFIG</div>
+                    <div style={{display:'flex',gap:10,marginBottom:18}}>
+                      <div style={{flex:1}}>
+                        <label style={{display:'block',fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.18em',marginBottom:5}}>FORMAT</label>
+                        <select value={roomSettings.teamSize} onChange={e => setRoomSettings({...roomSettings, teamSize: parseInt(e.target.value)})} className="ws-input">
+                          {[1,2,3,4,5].map(n => <option key={n} value={n}>{n}V{n}</option>)}
                         </select>
                       </div>
-                      <div>
-                        <label style={{display:'block', fontSize: 9, opacity: 0.5, marginBottom: 5}}>MAX ROUNDS</label>
-                        <select value={roomSettings.maxRounds} onChange={e => setRoomSettings({...roomSettings, maxRounds: parseInt(e.target.value)})} style={{background: '#1a1e24', color: '#fff', border: '1px solid #333', padding: '10px', borderRadius: 8}}>
-                          {[5,10,15,30].map(n => <option key={n} value={n}>{n} Rounds</option>)}
+                      <div style={{flex:1}}>
+                        <label style={{display:'block',fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.18em',marginBottom:5}}>ROUNDS</label>
+                        <select value={roomSettings.maxRounds} onChange={e => setRoomSettings({...roomSettings, maxRounds: parseInt(e.target.value)})} className="ws-input">
+                          {[5,10,15,30].map(n => <option key={n} value={n}>{n} MR</option>)}
                         </select>
                       </div>
-
                     </div>
-                    <button className="game-buybtn" style={{padding: '15px', justifyContent: 'center', maxWidth: 300, margin: '0 auto'}} onClick={onCreateRoom}>
-                      CREATE
+                    <button className="ws-nav-btn" onClick={onCreateRoom}>
+                      <span>CREATE</span>
+                      <small>OPEN LOBBY →</small>
                     </button>
-                    <div style={{marginTop: 20}}>
-                      <button style={{background:'none', border:'none', color:'rgba(255,255,255,0.4)', cursor:'pointer', fontSize:11, letterSpacing: '0.2em'}} onClick={() => setMenuState('multi-home')}>BACK</button>
+                    <div style={{marginTop:8}}>
+                      <button className="ws-back-btn" onClick={() => setMenuState('multi-home')}>← BACK</button>
                     </div>
                   </div>
                 )}
 
                 {menuState === 'join' && (
-                  <div style={{textAlign:'center'}}>
-                    <h3 style={{letterSpacing: '0.2em', marginBottom: 20}}>ENTER ROOM CODE</h3>
+                  <div>
+                    <div style={{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--amber)',letterSpacing:'0.22em',marginBottom:8}}>ROOM CODE</div>
                     <input
+                      className="ws-input"
                       type="text"
-                      placeholder="Code..."
+                      placeholder="ENTER CODE"
                       value={roomCode}
                       onChange={e => setRoomCode(e.target.value)}
-                      style={{width:'100%', maxWidth: 300, boxSizing:'border-box',background:'rgba(255,255,255,.05)',border:'1px solid rgba(255,255,255,.12)',borderRadius:12,color:'#f3eee2',fontFamily:'inherit',fontSize:14,fontWeight:600,letterSpacing:'.08em',padding:'13px 16px',outline:'none',textAlign:'center', marginBottom: 20}}
+                      style={{marginBottom:16}}
                     />
-                    <button className="game-buybtn" style={{padding: '15px', justifyContent: 'center', maxWidth: 300, margin: '0 auto'}} onClick={onJoinRoom}>
-                      JOIN
+                    <button className="ws-nav-btn" onClick={onJoinRoom}>
+                      <span>CONNECT</span>
+                      <small>JOIN →</small>
                     </button>
-                    <div style={{marginTop: 20}}>
-                      <button style={{background:'none', border:'none', color:'rgba(255,255,255,0.4)', cursor:'pointer', fontSize:11, letterSpacing: '0.2em'}} onClick={() => setMenuState('multi-home')}>BACK</button>
+                    <div style={{marginTop:8}}>
+                      <button className="ws-back-btn" onClick={() => setMenuState('multi-home')}>← BACK</button>
                     </div>
                   </div>
                 )}
 
                 {menuState === 'lobby' && (
-                  <div style={{textAlign:'center'}}>
-                    <div style={{background: 'rgba(0,0,0,0.3)', padding: '20px', borderRadius: 16, marginBottom: 20}}>
-                      <div style={{fontSize: 10, opacity: 0.5, letterSpacing: '0.2em'}}>ROOM CODE</div>
-                      <div style={{fontSize: 24, fontWeight: 800, color: '#f4d89a'}}>{roomCode || 'Connecting...'}</div>
+                  <div>
+                    <div style={{background:'var(--plate)',border:'1px solid var(--hairline)',borderLeft:'4px solid var(--amber)',padding:'10px 14px',marginBottom:14,display:'flex',justifyContent:'space-between',alignItems:'baseline'}}>
+                      <span style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.2em'}}>CODE</span>
+                      <span style={{fontFamily:'var(--font-mono)',fontSize:20,fontWeight:800,color:'var(--amber)',letterSpacing:'0.12em'}}>{roomCode || '...'}</span>
                     </div>
 
-                    <div style={{marginBottom: 24}}>
-                      <div style={{fontSize: 9, opacity: 0.5, letterSpacing: '0.2em', marginBottom: 10}}>SWITCH TEAM</div>
-                      <div style={{display: 'flex', justifyContent: 'center', gap: 10}}>
-                        <button className="game-buybtn" style={{width: 100, fontSize: 10, justifyContent: 'center', background: 'rgba(135,185,255,0.1)', borderColor: 'rgba(135,185,255,0.3)'}} onClick={() => roomManager.requestTeam('CT')}>CT</button>
-                        <button className="game-buybtn" style={{width: 100, fontSize: 10, justifyContent: 'center', background: 'rgba(240,163,102,0.1)', borderColor: 'rgba(240,163,102,0.3)'}} onClick={() => roomManager.requestTeam('T')}>T</button>
-                        <button className="game-buybtn" style={{width: 100, fontSize: 10, justifyContent: 'center'}} onClick={() => roomManager.requestTeam('Spectator')}>SPEC</button>
-                      </div>
+                    <div style={{display:'flex',gap:6,marginBottom:14}}>
+                      <button className="ws-side-btn active-ct" onClick={() => roomManager.requestTeam('CT')}>CT</button>
+                      <button className="ws-side-btn active-t" onClick={() => roomManager.requestTeam('T')}>T</button>
+                      <button className="ws-side-btn" onClick={() => roomManager.requestTeam('Spectator')}>SPEC</button>
                     </div>
-                    
-                    <div style={{textAlign: 'left', marginBottom: 20}}>
-                       <div style={{fontSize: 9, opacity: 0.5, letterSpacing: '0.2em', marginBottom: 10}}>PLAYERS ({networkPlayers.length})</div>
-                       <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10}}>
-                          {networkPlayers.map(p => (
-                            <div key={p.id} style={{background: 'rgba(255,255,255,0.05)', padding: '10px 15px', borderRadius: 10, display: 'flex', justifyContent: 'space-between', border: p.id === roomManager.getMyId() ? '1px solid #f4d89a' : '1px solid transparent'}}>
-                              <span>{p.name} {p.isHost ? '👑' : ''}</span>
-                              <span style={{fontSize: 10, opacity: 0.6, color: p.team === 'CT' ? '#87b9ff' : p.team === 'T' ? '#f0a366' : '#fff'}}>{p.team.toUpperCase()}</span>
-                            </div>
-                          ))}
-                       </div>
+
+                    <div style={{marginBottom:14}}>
+                      <div style={{fontFamily:'var(--font-mono)',fontSize:9,color:'var(--muted)',letterSpacing:'0.18em',marginBottom:6}}>ROSTER ({networkPlayers.length})</div>
+                      <div style={{display:'grid',gridTemplateColumns:'1fr',gap:4,maxHeight:150,overflow:'auto'}}>
+                        {networkPlayers.map(p => (
+                          <div key={p.id} style={{background:'rgba(10,13,17,0.85)',padding:'7px 12px',display:'flex',justifyContent:'space-between',borderLeft:`3px solid ${p.team==='CT'?'var(--ct)':p.team==='T'?'var(--t)':'var(--muted)'}`,borderTop:'1px solid var(--hairline)',borderRight:'1px solid var(--hairline)',borderBottom:'1px solid var(--hairline)',fontFamily:'var(--font-mono)',fontSize:11}}>
+                            <span>{p.name}{p.isHost ? ' [HOST]' : ''}</span>
+                            <span style={{color:p.team==='CT'?'var(--ct)':p.team==='T'?'var(--t)':'var(--muted)'}}>{p.team.toUpperCase()}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     {isHost ? (
-                      <button className="game-buybtn" style={{padding: '15px', justifyContent: 'center', maxWidth: 300, margin: '0 auto', background: 'linear-gradient(180deg,#92d7a3,#4caf50)', color: '#000'}} onClick={onStartMultiplayerMatch}>
-                        START MATCH
+                      <button className="ws-nav-btn cta-ct" onClick={onStartMultiplayerMatch}>
+                        <span>START MATCH</span>
+                        <small>LIVE →</small>
                       </button>
                     ) : (
-                      <div style={{fontSize: 12, letterSpacing: '0.1em', opacity: 0.8}}>Waiting for host to start...</div>
+                      <div style={{fontFamily:'var(--font-mono)',fontSize:11,letterSpacing:'0.16em',color:'var(--amber)'}}>AWAITING HOST...</div>
                     )}
                   </div>
                 )}
-              </>
+              </div>
             )}
-
           </div>
+
+          {/* Bottom live telemetry bar */}
+          <div className="ws-footer-bar">
+            <span>SECTOR 04 // {mapName.toUpperCase()}</span>
+            <span>ACES FILMIC · PLANAR WATER · VOLUMETRIC FOG</span>
+          </div>
+          <div className="ws-hazard-bar" />
         </div>
       )}
 
       <style>{`
-        #game-crosshair::before,#game-crosshair::after{content:"";position:absolute;background:#d8f0c0}
-        #game-crosshair::before{left:50%;top:2px;width:2px;height:8px;transform:translateX(-50%);box-shadow:0 16px 0 #d8f0c0,0 0 4px rgba(0,0,0,.7),0 16px 4px rgba(0,0,0,.7)}
-        #game-crosshair::after{top:50%;left:2px;height:2px;width:8px;transform:translateY(-50%);box-shadow:16px 0 0 #d8f0c0,0 0 4px rgba(0,0,0,.7),16px 0 4px rgba(0,0,0,.7)}
-        #game-crosshair.game-crosshair-hit::before{background:#ff4444;box-shadow:0 16px 0 #ff4444,0 0 4px rgba(0,0,0,.7),0 16px 4px rgba(0,0,0,.7)}
-        #game-crosshair.game-crosshair-hit::after{background:#ff4444;box-shadow:16px 0 0 #ff4444,0 0 4px rgba(0,0,0,.7),16px 0 4px rgba(0,0,0,.7)}
+        #game-crosshair::before,#game-crosshair::after{content:"";position:absolute;background:#22ff6a;outline:1px solid rgba(0,0,0,0.88)}
+        #game-crosshair::before{left:50%;top:1px;width:2px;height:7px;transform:translateX(-50%);box-shadow:0 17px 0 #22ff6a,0 0 0 1px rgba(0,0,0,.65)}
+        #game-crosshair::after{top:50%;left:1px;height:2px;width:7px;transform:translateY(-50%);box-shadow:17px 0 0 #22ff6a,0 0 0 1px rgba(0,0,0,.65)}
+        #game-crosshair.game-crosshair-hit::before{background:#ff3b4c;box-shadow:0 17px 0 #ff3b4c}
+        #game-crosshair.game-crosshair-hit::after{background:#ff3b4c;box-shadow:17px 0 0 #ff3b4c}
         #game-hitmark::before,#game-hitmark::after{content:"";position:absolute;background:#fff;width:10px;height:2px;top:50%;left:50%}
         #game-hitmark::before{transform:translate(-50%,-50%) rotate(45deg)}
         #game-hitmark::after{transform:translate(-50%,-50%) rotate(-45deg)}
-        #game-hitmark.game-hitmark-head::before,#game-hitmark.game-hitmark-head::after{background:#ffdf75;width:16px;box-shadow:0 0 12px rgba(255,210,90,.8)}
+        #game-hitmark.game-hitmark-head::before,#game-hitmark.game-hitmark-head::after{background:#f0a828;width:16px}
         .game-scope{position:absolute;inset:0;pointer-events:none;z-index:10;background:rgba(0,0,0,.04)}
-        .game-scope-lens{position:absolute;left:50%;top:50%;width:min(78vmin,860px);height:min(78vmin,860px);transform:translate(-50%,-50%);border-radius:50%;box-shadow:0 0 0 9999px rgba(0,0,0,.96),inset 0 0 0 2px rgba(8,8,8,.95),inset 0 0 42px rgba(0,0,0,.5);background:radial-gradient(circle at 50% 50%,rgba(255,255,255,.03) 0,rgba(255,255,255,.012) 46%,rgba(0,0,0,.1) 72%,rgba(0,0,0,.55) 100%)}
-        .game-scope-line{position:absolute;background:rgba(0,0,0,.86);box-shadow:0 0 1px rgba(255,255,255,.35)}
+        .game-scope-lens{position:absolute;left:50%;top:50%;width:min(78vmin,860px);height:min(78vmin,860px);transform:translate(-50%,-50%);border-radius:50%;box-shadow:0 0 0 9999px rgba(0,0,0,.97),inset 0 0 0 2px rgba(8,8,8,.95),inset 0 0 42px rgba(0,0,0,.5)}
+        .game-scope-line{position:absolute;background:rgba(0,0,0,.88)}
         .game-scope-line-v{left:50%;top:0;bottom:0;width:1px;transform:translateX(-50%)}
         .game-scope-line-h{top:50%;left:0;right:0;height:1px;transform:translateY(-50%)}
-        .game-scope-dot{position:absolute;left:50%;top:50%;width:4px;height:4px;border-radius:50%;background:rgba(0,0,0,.92);transform:translate(-50%,-50%);box-shadow:0 0 0 1px rgba(255,255,255,.18)}
-        .game-buybtn{background:linear-gradient(180deg,rgba(28,36,46,.92),rgba(17,20,26,.9));border:1px solid rgba(255,255,255,.08);color:#f3eee2;padding:13px 14px;border-radius:14px;cursor:pointer;font-family:inherit;text-align:left;display:flex;justify-content:space-between;align-items:center;font-size:12px;transition:transform .14s,border-color .14s;width:100%}
-        .game-buybtn:hover{border-color:rgba(232,195,106,.5);background:linear-gradient(180deg,rgba(36,46,56,.98),rgba(22,27,34,.96));transform:translateY(-1px)}
-        .game-buybtn:disabled{opacity:.35;cursor:not-allowed}
-        .game-price{color:#f4d89a;font-weight:800;font-size:13px}
-        .game-key{font-size:10px;opacity:.46;margin-right:6px;color:#aaa}
-        .game-kf{background:linear-gradient(180deg,rgba(14,19,26,.94),rgba(10,13,18,.88));padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.07);backdrop-filter:blur(6px)}
-        .game-kf-a{font-weight:700}
-        .game-kf-b{opacity:.55;margin:0 6px;font-size:10px}
-        .game-scoreboard{position:absolute;left:50%;top:50%;width:min(860px,calc(100vw - 32px));transform:translate(-50%,-50%);background:linear-gradient(180deg,rgba(12,16,22,.96),rgba(7,9,12,.94));border:1px solid rgba(255,255,255,.12);box-shadow:0 28px 90px rgba(0,0,0,.62);padding:16px;border-radius:8px;z-index:9}
-        .game-score-title{display:flex;justify-content:space-between;align-items:center;color:#f4d89a;font-size:12px;font-weight:800;letter-spacing:.26em;margin:0 0 12px}
-        .game-score-title span{font-size:10px;color:rgba(255,255,255,.45);letter-spacing:.18em}
-        .game-score-team{border:1px solid color-mix(in srgb,var(--team) 26%,transparent);background:rgba(255,255,255,.035);border-radius:6px;overflow:hidden;margin-top:8px}
-        .game-score-team header{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(90deg,color-mix(in srgb,var(--team) 22%,rgba(20,22,28,.94)),rgba(12,14,18,.84));padding:8px 10px;color:var(--team);letter-spacing:.18em;font-size:11px}
-        .game-score-team header b{font-size:20px;color:#f3eee2;letter-spacing:0}
-        .game-score-head,.game-score-row{display:grid;grid-template-columns:1.8fr .32fr .32fr .52fr 1fr .52fr;gap:8px;align-items:center;padding:7px 10px;font-size:11px}
-        .game-score-head{color:rgba(255,255,255,.42);letter-spacing:.16em;font-size:9px;border-bottom:1px solid rgba(255,255,255,.06)}
-        .game-score-row{color:rgba(255,255,255,.82);border-bottom:1px solid rgba(255,255,255,.035)}
-        .game-score-row.dead{opacity:.42}
+        .game-scope-dot{position:absolute;left:50%;top:50%;width:4px;height:4px;border-radius:50%;background:#e63946;transform:translate(-50%,-50%)}
+        .game-buybtn{background:rgba(16,20,26,0.92);border:1px solid var(--hairline);border-left:3px solid rgba(240,168,40,0.45);color:var(--ink);padding:11px 14px;cursor:pointer;font-family:var(--font-display);font-size:17px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;text-align:left;display:flex;justify-content:space-between;align-items:center;transition:background .1s,border-color .1s,color .1s;width:100%}
+        .game-buybtn:hover{background:var(--amber);color:#0b0d10;border-color:var(--amber)}
+        .game-buybtn:hover .game-price,.game-buybtn:hover .game-key{color:#1a1508;opacity:1}
+        .game-buybtn:disabled{opacity:.32;cursor:not-allowed}
+        .game-price{color:var(--amber);font-family:var(--font-mono);font-weight:700;font-size:12px}
+        .game-key{font-family:var(--font-mono);font-size:10px;opacity:.55;margin-right:8px}
+        .game-scoreboard{position:absolute;left:50%;top:50%;width:min(860px,calc(100vw - 32px));transform:translate(-50%,-50%);background:rgba(9,12,16,0.96);border:1px solid var(--hairline);border-top:4px solid var(--amber);padding:18px;z-index:9}
+        .game-score-title{display:flex;justify-content:space-between;align-items:center;color:var(--ink);font-family:var(--font-display);font-size:24px;font-weight:900;letter-spacing:.14em;margin:0 0 12px;text-transform:uppercase}
+        .game-score-title span{font-family:var(--font-mono);font-size:10px;color:var(--amber);letter-spacing:.18em}
+        .game-score-team{border:1px solid var(--hairline);border-left:4px solid var(--team);background:rgba(255,255,255,0.02);margin-top:8px}
+        .game-score-team header{display:flex;justify-content:space-between;align-items:center;background:rgba(255,255,255,0.04);padding:7px 12px;color:var(--team);font-family:var(--font-display);font-size:18px;font-weight:800;letter-spacing:.12em}
+        .game-score-team header b{font-family:var(--font-display);font-size:26px;color:var(--ink)}
+        .game-score-head,.game-score-row{display:grid;grid-template-columns:1.8fr .32fr .32fr .52fr 1fr .52fr;gap:8px;align-items:center;padding:6px 12px;font-family:var(--font-mono);font-size:11px}
+        .game-score-head{color:var(--muted);letter-spacing:.16em;font-size:9px;border-bottom:1px solid var(--hairline)}
+        .game-score-row{color:rgba(236,234,226,0.88);border-bottom:1px solid rgba(255,255,255,0.04)}
+        .game-score-row.dead{opacity:.38}
         .game-score-row span:not(.game-score-name){text-align:right}
-        .game-score-name{font-weight:800;color:#f3eee2;letter-spacing:.08em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .armed{color:#ff5552!important;animation:gm-pulse .55s infinite}
-        select:focus{outline:none;border-color:#f4d89a!important}
-        option{background:#1a1e24;color:#fff}
-        @keyframes gm-pulse{50%{opacity:.38}}
-        input::placeholder{color:rgba(255,255,255,.28)}
-        input:focus{border-color:rgba(255,255,255,.28)!important;box-shadow:0 0 0 3px rgba(255,255,255,.06)}
-
-        /* Alive pips & Esports HUD elements */
-        .alive-pip{width:14px;height:4px;border-radius:2px;transition:all .2s ease;background:rgba(255,255,255,.18)}
-        .alive-pip.ct.active{background:#00e5ff;box-shadow:0 0 8px rgba(0,229,255,.75)}
-        .alive-pip.t.active{background:#ffa000;box-shadow:0 0 8px rgba(255,160,0,.75)}
-        .alive-pip.dead{background:rgba(255,255,255,.12);opacity:.35}
-        .bomb-urgent{color:#ff3344!important;animation:bomb-flash .45s infinite alternate}
-        @keyframes bomb-flash{0%{opacity:1;transform:scale(1)}100%{opacity:.4;transform:scale(1.06)}}
-
-        .hud-glass-card{transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
-        .hud-glass-card:hover{border-color:rgba(255,255,255,.24);box-shadow:0 16px 40px rgba(0,0,0,.75)}
-        .survival-card:hover{transform:translateY(-2px)}
-        .weapon-card:hover{transform:translateY(-2px)}
-        .team-badge{transition:transform .2s ease,border-color .2s ease}
-        .team-badge:hover{transform:translateY(-1px)}
+        .game-score-name{font-family:var(--font-display);font-size:16px;font-weight:700;color:var(--ink);letter-spacing:.06em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .armed{color:#e63946!important;animation:gm-pulse .5s infinite}
+        select:focus{outline:none;border-color:var(--amber)!important}
+        option{background:#12161c;color:#fff}
+        @keyframes gm-pulse{50%{opacity:.35}}
+        .alive-pip{width:13px;height:3px;background:rgba(255,255,255,0.14)}
+        .alive-pip.ct.active{background:var(--ct)}
+        .alive-pip.t.active{background:var(--t)}
+        .alive-pip.dead{background:rgba(255,255,255,0.10)}
+        .bomb-urgent{color:#e63946!important;animation:bomb-flash .4s infinite alternate}
+        @keyframes bomb-flash{0%{opacity:1}100%{opacity:.35}}
 
         @media (max-width:720px){
-          .game-lobby-card{max-width:430px!important;max-height:calc(100vh - 24px)!important;overflow:auto!important;border-radius:12px!important;padding:22px 16px 20px!important}
-          .game-team-grid{grid-template-columns:1fr!important;gap:10px!important}
-          .game-team-card{border-radius:10px!important;padding:14px!important}
-          .game-team-card div{overflow-wrap:anywhere}
+          .ws-rail{padding:20px 22px;width:100vw}
+          .ws-footer-bar{padding:10px 22px 14px;flex-direction:column;align-items:flex-start;gap:4px}
           .game-scoreboard{top:52%!important;width:calc(100vw - 18px)!important;padding:10px!important}
           .game-score-head,.game-score-row{grid-template-columns:1.5fr .28fr .28fr .45fr .9fr!important;gap:5px!important;font-size:9px!important;padding:6px!important}
           .game-score-head span:last-child,.game-score-row span:last-child{display:none}
-          .game-score-title{font-size:10px!important;letter-spacing:.16em!important}
         }
       `}</style>
     </div>

@@ -24,21 +24,21 @@ export class GameRenderer {
       stencil: false,
     });
     
-    const initialPixelRatio = Math.min(window.devicePixelRatio || 1, 1.4);
+    const initialPixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
     this.renderer.setPixelRatio(initialPixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.info.autoReset = false;
     
     canvasParent.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x8fa4b2);
-    this.scene.fog = new THREE.FogExp2(0x7f95a2, 0.008);
+    this.scene.background = new THREE.Color(0x7c9cb2);
+    this.scene.fog = new THREE.FogExp2(0x88a2b2, 0.0068);
 
     this.camera = new THREE.PerspectiveCamera(75, width / height, 0.05, 500);
 
@@ -54,19 +54,39 @@ export class GameRenderer {
     const renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(renderPass);
 
+    // Half-resolution selective emissive bloom for high FPS + crisp neon/sun glow
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.45,
-      0.35,
-      0.82
+      new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
+      0.38,
+      0.36,
+      0.92
     );
     this.composer.addPass(this.bloomPass);
 
     this.smaaPass = new SMAAPass();
+    this.smaaPass.enabled = false; // enabled on high tier for snappy laptops
     this.composer.addPass(this.smaaPass);
 
     const outputPass = new OutputPass();
     this.composer.addPass(outputPass);
+  }
+
+  /**
+   * Configures a directional sun light for smooth, acne-free soft PCF shadows.
+   */
+  configureSoftDirectionalShadow(light: THREE.DirectionalLight, frustumSize = 58) {
+    light.castShadow = true;
+    light.shadow.mapSize.set(1024, 1024);
+    light.shadow.camera.left = -frustumSize;
+    light.shadow.camera.right = frustumSize;
+    light.shadow.camera.top = frustumSize;
+    light.shadow.camera.bottom = -frustumSize;
+    light.shadow.camera.near = 6;
+    light.shadow.camera.far = 155;
+    light.shadow.bias = -0.0004;
+    light.shadow.normalBias = 0.04;
+    light.shadow.radius = 2.6;
+    light.shadow.needsUpdate = true;
   }
 
   setQualityTier(tier: QualityTier) {
@@ -75,21 +95,25 @@ export class GameRenderer {
       this.renderer.shadowMap.enabled = false;
       this.bloomPass.enabled = false;
       this.smaaPass.enabled = false;
-      (this.scene.fog as THREE.FogExp2).density = 0.004;
+      (this.scene.fog as THREE.FogExp2).density = 0.0045;
     } else if (tier === 'medium') {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.bloomPass.enabled = true;
-      this.bloomPass.strength = 0.25;
-      this.smaaPass.enabled = true;
-      (this.scene.fog as THREE.FogExp2).density = 0.007;
+      this.bloomPass.strength = 0.28;
+      this.bloomPass.radius = 0.34;
+      this.bloomPass.threshold = 0.92;
+      this.smaaPass.enabled = false;
+      (this.scene.fog as THREE.FogExp2).density = 0.0064;
     } else {
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.bloomPass.enabled = true;
-      this.bloomPass.strength = 0.45;
+      this.bloomPass.strength = 0.42;
+      this.bloomPass.radius = 0.38;
+      this.bloomPass.threshold = 0.88;
       this.smaaPass.enabled = true;
-      (this.scene.fog as THREE.FogExp2).density = 0.008;
+      (this.scene.fog as THREE.FogExp2).density = 0.0072;
     }
   }
 

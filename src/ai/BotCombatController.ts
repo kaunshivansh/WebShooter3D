@@ -54,6 +54,15 @@ export function evaluateTransition(
       if (context.hasLineOfSight) {
         return { nextState: 'engaging', reason: 'Enemy spotted' };
       }
+      if (context.ammoMag <= 0) {
+        return { nextState: 'reloading', reason: 'Empty mag while patrolling' };
+      }
+      if (context.team === 'T' && context.hasBomb && !context.bombPlanted && context.isOnBombSite) {
+        return { nextState: 'planting', reason: 'Carrier clear on bomb site' };
+      }
+      if (context.team === 'CT' && context.bombPlanted && context.isOnBombSite) {
+        return { nextState: 'defusing', reason: 'CT clear on planted bomb' };
+      }
       if (context.lastKnownEnemyAge < 4) {
         return { nextState: 'investigating', reason: 'Heard/saw enemy recently' };
       }
@@ -62,6 +71,12 @@ export function evaluateTransition(
     case 'investigating':
       if (context.hasLineOfSight) {
         return { nextState: 'engaging', reason: 'Enemy spotted while investigating' };
+      }
+      if (context.team === 'CT' && context.bombPlanted && context.isOnBombSite) {
+        return { nextState: 'defusing', reason: 'Reached planted bomb' };
+      }
+      if (context.team === 'T' && context.hasBomb && !context.bombPlanted && context.isOnBombSite) {
+        return { nextState: 'planting', reason: 'Reached bomb site safely' };
       }
       if (snapshot.stateTime > 6) {
         return { nextState: 'patrolling', reason: 'Investigation timed out' };
