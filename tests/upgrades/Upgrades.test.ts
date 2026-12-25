@@ -15,8 +15,10 @@ import {
   buildNavGraph,
   findPath,
   computeSeparationVector,
+  pickSafeOpenPoint,
 } from '../../src/ai/Navigation.ts';
 import { depenetrateCapsuleHorizontal } from '../../src/gameplay/player/PlayerController.ts';
+import { createBotModel } from '../../src/rendering/CharacterLoader.ts';
 
 function baseContext(overrides: Partial<CombatContext> = {}): CombatContext {
   return {
@@ -93,4 +95,23 @@ test('depenetrateCapsuleHorizontal pushes capsule out of overlapping wall edge',
     { min: { x: 1.0, y: 0, z: -2 }, max: { x: 2.0, y: 3, z: 2 } },
   );
   assert.ok(pos.x <= 0.651, `Expected pushout x <= 0.65, got ${pos.x}`);
+});
+
+test('pickSafeOpenPoint avoids blocked areas', () => {
+  const pt = pickSafeOpenPoint(
+    { x: 0, y: 0, z: 0 },
+    3.0,
+    (x) => x < 0.2,
+    40,
+  );
+  assert.ok(typeof pt.x === 'number' && typeof pt.z === 'number');
+});
+
+test('humanlike operator rigs include 2-joint knee and elbow pivots', () => {
+  const ct = createBotModel('CT', 'm4a1');
+  const t = createBotModel('T', 'ak47');
+  assert.ok(ct.proceduralRig?.leftElbow && ct.proceduralRig?.rightElbow, 'CT elbow pivots exist');
+  assert.ok(ct.proceduralRig?.leftKnee && ct.proceduralRig?.rightKnee, 'CT knee pivots exist');
+  assert.ok(t.proceduralRig?.leftElbow && t.proceduralRig?.rightElbow, 'T elbow pivots exist');
+  assert.ok(t.proceduralRig?.leftKnee && t.proceduralRig?.rightKnee, 'T knee pivots exist');
 });

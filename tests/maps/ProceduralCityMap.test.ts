@@ -36,6 +36,22 @@ test('buildProceduralCityMap creates complete tactical map with valid geometry a
   assert.equal(mapData.tSpawns.length, 5, '5 T spawn slots');
   for (const s of [...mapData.ctSpawns, ...mapData.tSpawns]) {
     assert.ok(Math.abs(s.x) < 56 && Math.abs(s.z) < 56, 'Multi-slot spawn in bounds');
+    // Strictly verify EVERY spawn slot is completely clear of solid colliders (0.7m radius)
+    const r = 0.7;
+    for (const c of mapData.colliders) {
+      const h = c.max.y - c.min.y;
+      if (c.max.y <= 0.35 || h <= 0.35) continue; // ignore flat sidewalks/ground
+      const overlaps =
+        s.x - r < c.max.x &&
+        s.x + r > c.min.x &&
+        s.z - r < c.max.z &&
+        s.z + r > c.min.z;
+      assert.equal(
+        overlaps,
+        false,
+        `Spawn slot (${s.x}, ${s.z}) overlaps collider [${c.min.x.toFixed(1)}..${c.max.x.toFixed(1)}, ${c.min.z.toFixed(1)}..${c.max.z.toFixed(1)}]`,
+      );
+    }
   }
 
   // Verify minimap walls generated

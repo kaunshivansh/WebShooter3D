@@ -337,3 +337,25 @@ export function computeSeparationVector(
   }
   return { x: sx, y: 0, z: sz };
 }
+
+/**
+ * Picks a randomized open-space point near `center` validated against `isBlocked`.
+ * Keeps bots moving organically along lanes without hugging walls or clipping into props.
+ */
+export function pickSafeOpenPoint(
+  center: Vec3,
+  maxRadius: number,
+  isBlocked: (x: number, z: number) => boolean,
+  attempts = 8,
+): Vec3 {
+  for (let i = 0; i < attempts; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = Math.sqrt(Math.random()) * maxRadius;
+    const cx = center.x + Math.cos(angle) * dist;
+    const cz = center.z + Math.sin(angle) * dist;
+    if (!isBlocked(cx, cz)) {
+      return { x: cx, y: center.y, z: cz };
+    }
+  }
+  return { x: center.x, y: center.y, z: center.z };
+}

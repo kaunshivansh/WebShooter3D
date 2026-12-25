@@ -1289,28 +1289,27 @@ export function buildProceduralCityMap(): ProceduralMapData {
     }
   }
 
-  // ── 5v5 SPAWNS & SITES DEFINITIONS ──────────────────────────────────────────
-  // Authored competitive positions
-  const ctCenter = new THREE.Vector3(30, G, 25);
-  const tCenter = new THREE.Vector3(-35, G, -30);
+  // ── 5v5 SPAWNS & SITES DEFINITIONS (guaranteed open courtyards, >= 2.5m clear!) ──
+  const ctCenter = new THREE.Vector3(29.5, G, 25.0);
+  const tCenter = new THREE.Vector3(-27.0, G, -29.5);
   const siteA = new THREE.Vector3(-12, G, 15);
   const siteB = new THREE.Vector3(12, G, -15);
 
-  // 5 distinct non-overlapping spawn slots per team
+  // 5 distinct non-overlapping spawn slots per team inside clear staging plazas
   const ctSpawns = [
     ctCenter.clone(),
-    new THREE.Vector3(26.8, G, 22.5),
-    new THREE.Vector3(33.2, G, 22.5),
-    new THREE.Vector3(27.4, G, 27.2),
-    new THREE.Vector3(32.6, G, 27.2),
+    new THREE.Vector3(26.5, G, 23.0),
+    new THREE.Vector3(32.5, G, 23.0),
+    new THREE.Vector3(26.5, G, 27.0),
+    new THREE.Vector3(32.5, G, 27.0),
   ];
 
   const tSpawns = [
     tCenter.clone(),
-    new THREE.Vector3(-32.0, G, -27.5),
-    new THREE.Vector3(-38.0, G, -27.5),
-    new THREE.Vector3(-32.5, G, -32.5),
-    new THREE.Vector3(-37.5, G, -32.5),
+    new THREE.Vector3(-24.0, G, -27.5),
+    new THREE.Vector3(-30.0, G, -27.5),
+    new THREE.Vector3(-24.0, G, -31.5),
+    new THREE.Vector3(-30.0, G, -31.5),
   ];
 
   // ── SIDEWALKS & ROAD MARKINGS ─────────────────────────────────────────────
@@ -1455,24 +1454,24 @@ export function buildProceduralCityMap(): ProceduralMapData {
     }, G
   );
 
-  // T-Staging Freight Containers & Cover
+  // T-Staging Freight Containers framing the perimeter (rotated parallel to north wall so spawn plaza stays wide open!)
   addShippingContainer(mapGroup, colliders, spatialGrid, minimapWalls, m.containerRed, m,
     -36, -21, G, 6.0, Math.PI / 6);
   addShippingContainer(mapGroup, colliders, spatialGrid, minimapWalls, m.containerBlue, m,
-    -30, -36, G, 12.0, 0); // 40ft long container
+    -26, -38.2, G, 12.0, Math.PI / 2); // 40ft container along outer wall
   addShippingContainer(mapGroup, colliders, spatialGrid, minimapWalls, m.containerTeal, m,
-    -30, -36, G + 2.6, 6.0, 0); // Stacked partial
+    -26, -38.2, G + 2.6, 6.0, Math.PI / 2); // Stacked partial
 
-  // T Spawn Fortified Sandbag Corner & Dumpster
-  addSandbagBunker(mapGroup, colliders, spatialGrid, minimapWalls, m, -29, -27, G, 4.2, Math.PI / 4);
-  addCommercialDumpster(mapGroup, colliders, spatialGrid, minimapWalls, m, -32, -32, G, 0.4, 'blue');
-  addPalletStack(mapGroup, colliders, spatialGrid, minimapWalls, m, -38, -34, G, 4);
+  // T Spawn Fortified Sandbag Perimeter & Dumpster (kept well outside the 5v5 spawn courtyard!)
+  addSandbagBunker(mapGroup, colliders, spatialGrid, minimapWalls, m, -24, -22, G, 4.2, Math.PI / 6);
+  addCommercialDumpster(mapGroup, colliders, spatialGrid, minimapWalls, m, -35.5, -33.5, G, 0.2, 'blue');
+  addPalletStack(mapGroup, colliders, spatialGrid, minimapWalls, m, -34.5, -26.5, G, 3);
 
-  // Cable spool & barrels in T yard
-  addCableSpool(mapGroup, colliders, spatialGrid, minimapWalls, m, -27, -33, G);
-  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -33, -26, G);
-  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -33.6, -26.2, G);
-  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -33.3, -25.5, G);
+  // Cable spool & barrels flanking T staging yard
+  addCableSpool(mapGroup, colliders, spatialGrid, minimapWalls, m, -19.5, -33.0, G);
+  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -34.0, -30.0, G);
+  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -34.6, -30.4, G);
+  addBarrel(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, m, -34.3, -29.2, G);
 
   // ── SITE B AREA (Southeast - Power Substation & Cargo Depot) ───────────────
   // Site B Electric Substation Warehouse (Industrial Dark Concrete, 3 Floors)
@@ -1567,19 +1566,19 @@ export function buildProceduralCityMap(): ProceduralMapData {
     }, G
   );
 
-  // SWAT Armored Command Vehicle at CT Checkpoint
-  addTacticalVan(mapGroup, colliders, spatialGrid, minimapWalls, m, 26.0, 20.0, G, -Math.PI / 5);
+  // SWAT Armored Command Vehicle parked flanking CT Checkpoint (leaves 5v5 spawn wide open!)
+  addTacticalVan(mapGroup, colliders, spatialGrid, minimapWalls, m, 24.5, 16.5, G, -Math.PI / 5);
 
-  // Fortified Sandbag Checkpoint & Barriers
-  addSandbagBunker(mapGroup, colliders, spatialGrid, minimapWalls, m, 24.0, 26.0, G, 4.8, 0);
-  addConcreteBarrier(mapGroup, colliders, spatialGrid, minimapWalls, m, 21.0, 22.0, G, Math.PI / 4);
-  addBollards(mapGroup, colliders, spatialGrid, minimapWalls, m, 21.0, 26.0, G, 4, 1.8, true);
+  // Fortified Sandbag Checkpoint & Barriers along CT exit lanes
+  addSandbagBunker(mapGroup, colliders, spatialGrid, minimapWalls, m, 21.5, 25.5, G, 4.4, Math.PI / 2);
+  addConcreteBarrier(mapGroup, colliders, spatialGrid, minimapWalls, m, 20.5, 20.0, G, Math.PI / 4);
+  addBollards(mapGroup, colliders, spatialGrid, minimapWalls, m, 21.5, 29.0, G, 4, 1.8, false);
 
-  // Equipment lockers, pallets, and dumpsters
-  addPalletStack(mapGroup, colliders, spatialGrid, minimapWalls, m, 34.0, 20.0, G, 3);
-  addCommercialDumpster(mapGroup, colliders, spatialGrid, minimapWalls, m, 36.0, 31.0, G, 0, 'blue');
-  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, 29.0, 29.0, G, 1.2, 1.0, 1.2);
-  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, 31.0, 29.0, G, 1.2, 1.0, 1.2);
+  // Equipment lockers, pallets, and dumpsters on plaza perimeter
+  addPalletStack(mapGroup, colliders, spatialGrid, minimapWalls, m, 35.0, 19.5, G, 3);
+  addCommercialDumpster(mapGroup, colliders, spatialGrid, minimapWalls, m, 36.5, 32.0, G, 0, 'blue');
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, 29.0, 31.5, G, 1.2, 1.0, 1.2);
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, 31.0, 31.5, G, 1.2, 1.0, 1.2);
 
   // ── MID LANE BUILDINGS & CHOKEPOINTS ───────────────────────────────────────
   // Mid North Townhouse (3 Floors, Plaster Yellow, Corner store)
@@ -1799,19 +1798,105 @@ export function buildProceduralCityMap(): ProceduralMapData {
   addPlanter(mapGroup, colliders, spatialGrid, minimapWalls, m, -22, 41, G, 2.4, 1.0);
   addPlanter(mapGroup, colliders, spatialGrid, minimapWalls, m, 22, -41, G, 2.4, 1.0);
 
-  // ── MAP PERIMETER BOUNDARY WALLS (Solid Collision) ────────────────────────
+  // ── COMPLEX CS2 TACTICAL ARCHITECTURE (Arcades, Skybridge, Pipe Yard, Skyline) ──
+  // 1. A-Long Covered Market Arcade (3-bay colonnade with overhead timber pergola & neon trim)
+  const arcadeX = -29.5;
+  for (let i = 0; i < 4; i++) {
+    const az = -2.0 + i * 5.6;
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, 0.55, 3.8, 0.55, arcadeX - 2.6, G + 1.9, az);
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.concrete, 0.55, 3.8, 0.55, arcadeX + 2.6, G + 1.9, az);
+    addBox(mapGroup, 5.9, 0.38, 0.55, m.concreteDark, arcadeX, G + 3.9, az);
+    if (i < 3) {
+      addBox(mapGroup, 5.7, 0.14, 5.2, m.awningBlue, arcadeX, G + 4.12, az + 2.8);
+      addBox(mapGroup, 5.5, 0.06, 0.12, m.neonAmber, arcadeX, G + 3.72, az + 2.8);
+    }
+  }
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, arcadeX - 1.2, 3.6, G, 1.15, 1.05, 1.15);
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, arcadeX + 1.1, 9.2, G, 1.1, 0.95, 1.1);
+
+  // 2. Mid Overhead Tactical Skybridge (spans main avenue cleanly — wide ground pass-through underneath!)
+  const bridgeX = 11.5;
+  const bridgeH = 4.6;
+  const bridgeLen = 14.0;
+  // Bridge support columns kept strictly on sidewalks (mid road stays 100% open!)
+  for (const bz of [-6.4, 6.4]) {
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, 0.55, bridgeH, 0.55, bridgeX - 1.5, G + bridgeH / 2, bz);
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, 0.55, bridgeH, 0.55, bridgeX + 1.5, G + bridgeH / 2, bz);
+  }
+  // Overhead steel deck & safety guardrails
+  addBox(mapGroup, 3.6, 0.36, bridgeLen, m.concreteDark, bridgeX, G + bridgeH, 0);
+  addBox(mapGroup, 0.14, 1.05, bridgeLen, m.metal, bridgeX - 1.72, G + bridgeH + 0.70, 0);
+  addBox(mapGroup, 0.14, 1.05, bridgeLen, m.metal, bridgeX + 1.72, G + bridgeH + 0.70, 0);
+  addBox(mapGroup, 0.08, 0.10, bridgeLen - 1.0, m.neonCyan, bridgeX - 1.80, G + bridgeH - 0.10, 0);
+  addBox(mapGroup, 0.08, 0.10, bridgeLen - 1.0, m.neonCyan, bridgeX + 1.80, G + bridgeH - 0.10, 0);
+
+  // 3. B-Side Industrial Overhead Pipe Corridor & Cargo Cover Bay
+  for (let i = 0; i < 3; i++) {
+    const px = 26.5 + i * 5.2;
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, 0.45, 4.2, 0.45, px, G + 2.1, -12.0);
+    addWall(mapGroup, colliders, spatialGrid, minimapWalls, m.metalDark, 0.45, 4.2, 0.45, px, G + 2.1, -18.5);
+    addBox(mapGroup, 0.32, 0.32, 7.2, m.hazardStripe, px, G + 4.15, -15.25);
+  }
+  // Twin overhead industrial steam pipes along B-Main flank
+  const pipeGeo = new THREE.CylinderGeometry(0.24, 0.24, 11.4, 12);
+  pipeGeo.rotateZ(Math.PI / 2);
+  addMesh(mapGroup, pipeGeo, m.metalRust, 31.7, G + 3.85, -13.2);
+  addMesh(mapGroup, pipeGeo, m.pipeDark, 31.7, G + 3.85, -17.3);
+  addCrate(mapGroup, colliders, spatialGrid, minimapWalls, m, 31.0, -15.2, G, 1.5, 1.3, 1.5);
+  addSandbagBunker(mapGroup, colliders, spatialGrid, minimapWalls, m, 25.0, -15.2, G, 3.2, Math.PI / 2);
+
+  // 4. Perimeter Concrete Security Wall (visible industrial skyline barrier inside ±58m)
   const BOUND = 58;
   const BOUND_H = 16;
-  const invisMat = new THREE.MeshBasicMaterial({ visible: false });
+  const visWallH = 3.2;
+  addBox(mapGroup, BOUND * 2, visWallH, 0.6, m.concreteDark, 0, G + visWallH / 2, BOUND - 0.5);
+  addBox(mapGroup, BOUND * 2, visWallH, 0.6, m.concreteDark, 0, G + visWallH / 2, -BOUND + 0.5);
+  addBox(mapGroup, 0.6, visWallH, BOUND * 2, m.concreteDark, BOUND - 0.5, G + visWallH / 2, 0);
+  addBox(mapGroup, 0.6, visWallH, BOUND * 2, m.concreteDark, -BOUND + 0.5, G + visWallH / 2, 0);
+  // Subtle hazard stripe along inner wall top
+  addBox(mapGroup, BOUND * 2, 0.14, 0.65, m.hazardStripe, 0, G + visWallH + 0.07, BOUND - 0.5);
+  addBox(mapGroup, BOUND * 2, 0.14, 0.65, m.hazardStripe, 0, G + visWallH + 0.07, -BOUND + 0.5);
+  addBox(mapGroup, 0.65, 0.14, BOUND * 2, m.hazardStripe, BOUND - 0.5, G + visWallH + 0.07, 0);
+  addBox(mapGroup, 0.65, 0.14, BOUND * 2, m.hazardStripe, -BOUND + 0.5, G + visWallH + 0.07, 0);
 
-  // North Outer Wall
+  // Solid invisible physics boundary above security wall
+  const invisMat = new THREE.MeshBasicMaterial({ visible: false });
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, invisMat, BOUND * 2, BOUND_H, 1.2, 0, G + BOUND_H / 2, BOUND);
-  // South Outer Wall
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, invisMat, BOUND * 2, BOUND_H, 1.2, 0, G + BOUND_H / 2, -BOUND);
-  // East Outer Wall
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, invisMat, 1.2, BOUND_H, BOUND * 2, BOUND, G + BOUND_H / 2, 0);
-  // West Outer Wall
   addWall(mapGroup, colliders, spatialGrid, minimapWalls, invisMat, 1.2, BOUND_H, BOUND * 2, -BOUND, G + BOUND_H / 2, 0);
+
+  // 5. Distant Metropolis Skyline Towers (visual-only, zero physics overhead!)
+  const skylineSpecs: [number, number, number, number, number, THREE.Material, THREE.Material][] = [
+    [-76, -64, 18, 44, 18, m.concreteDark, m.neonAmber],
+    [-46, -74, 22, 34, 16, m.plasterWhite, m.neonCyan],
+    [-12, -78, 16, 52, 18, m.concrete, m.neonRed],
+    [26, -74, 24, 38, 18, m.brickDark, m.neonAmber],
+    [68, -68, 20, 48, 20, m.concreteDark, m.neonCyan],
+    [-78, -22, 16, 36, 20, m.brickRed, m.neonAmber],
+    [-80, 20, 18, 42, 18, m.concrete, m.neonCyan],
+    [-70, 62, 22, 32, 18, m.plasterYellow, m.neonAmber],
+    [-34, 74, 18, 48, 16, m.concreteDark, m.neonCyan],
+    [4, 76, 20, 36, 18, m.brickTan, m.neonAmber],
+    [42, 74, 22, 46, 18, m.concreteDark, m.neonRed],
+    [76, 58, 18, 38, 18, m.concrete, m.neonCyan],
+    [78, 14, 16, 54, 20, m.concreteDark, m.neonAmber],
+    [78, -26, 18, 34, 18, m.plasterWhite, m.neonCyan],
+  ];
+  for (const [sx, sz, sw, sh, sd, bMat, glowMat] of skylineSpecs) {
+    const tower = addBox(mapGroup, sw, sh, sd, bMat, sx, G + sh / 2, sz);
+    tower.name = 'no_col_skyline_tower';
+    tower.castShadow = false;
+    tower.receiveShadow = false;
+    // Glowing roof sign accent + red aviation beacon
+    const band = addBox(mapGroup, sw * 0.72, 1.1, sd * 0.72, glowMat, sx, G + sh - 2.2, sz);
+    band.name = 'no_col_skyline_band';
+    band.castShadow = false;
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 8), m.sirenRed);
+    beacon.position.set(sx, G + sh + 0.8, sz);
+    beacon.name = 'no_col_skyline_beacon';
+    mapGroup.add(beacon);
+  }
 
   // ── Finalize BVH ──────────────────────────────────────────────────────────
   mapGroup.updateMatrixWorld(true);

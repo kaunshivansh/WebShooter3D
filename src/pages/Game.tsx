@@ -27,7 +27,7 @@ import { computeDamage, type DamageResult } from '../gameplay/combat/CombatSyste
 import { createAimState, setTarget, updateAim, getAimError, isAimReady, computeLeadTargetAngle, type AimState, type AimDifficulty, AIM_DIFFICULTY_PARAMS } from '../ai/AimSimulator';
 import { createCombatSnapshot, advanceCombatState, shouldFireWeapon, shouldMove, type BotCombatSnapshot, type CombatContext } from '../ai/BotCombatController';
 import { getBotPurchasePlan, updateBotAmmo, shouldBotReload, type TeamEconomy } from '../ai/BotEconomy';
-import { buildNavGraph, findPath, smoothPath as navSmoothPath, findNearestNode, createBotNavState, updateNavState, isChokepointAvailable, computeSeparationVector, distanceVec3, type NavGraph, type NavNode } from '../ai/Navigation';
+import { buildNavGraph, findPath, smoothPath as navSmoothPath, findNearestNode, createBotNavState, updateNavState, isChokepointAvailable, computeSeparationVector, pickSafeOpenPoint, distanceVec3, type NavGraph, type NavNode } from '../ai/Navigation';
 import { getRecoilOffset, recoilToRadians, hasFirstShotAccuracy, movementSpreadPenalty, CAMERA_PUNCH_PITCH, CAMERA_PUNCH_RECOVERY_MS } from '../gameplay/player/RecoilPatterns';
 import { audioSystem } from '../audio/AudioSystem';
 import { AdaptiveQualityController } from '../rendering/AdaptiveQuality';
@@ -256,6 +256,8 @@ export default function Game() {
     let volumetricFog: VolumetricFogSystem | null = null;
     let mapUpdateVisuals: ((dt: number) => void) | null = null;
     let activeWaterBounds: { minX: number; maxX: number; minZ: number; maxZ: number; y: number }[] = [];
+    let authoredCtSpawns: THREE.Vector3[] = [];
+    let authoredTSpawns: THREE.Vector3[] = [];
     const navDangerMap = new Map<string, number>();
 
     const adaptiveQuality = new AdaptiveQualityController({
@@ -858,6 +860,8 @@ export default function Game() {
 
         CT_SPAWN_POS.copy(procData.ctSpawn);
         T_SPAWN_POS.copy(procData.tSpawn);
+        authoredCtSpawns = procData.ctSpawns.map((s) => s.clone());
+        authoredTSpawns = procData.tSpawns.map((s) => s.clone());
         A_SITE.copy(procData.siteA);
         B_SITE.copy(procData.siteB);
 
@@ -1452,30 +1456,28 @@ export default function Game() {
 
       console.log(`[MATCH] Spawning ${neededCT} CT and ${neededT} T bots. (Local Team: ${playerTeamRef.current})`);
 
-      // Dedicated formation spawn slots around team spawn points
+      // Use authored wide-open 5v5 spawn plazas validated through findSafeSpawn (zero building glitches!)
       const getTeamSpawnSlots = (basePos: THREE.Vector3, isCT: boolean): THREE.Vector3[] => {
+        const authored = isCT ? authoredCtSpawns : authoredTSpawns;
+        if (authored.length >= 5) return authored.map((p) => p.clone());
         const y = basePos.y;
-        if (isCT) {
-          return [
-            basePos.clone(),
-            new THREE.Vector3(basePos.x - 3.2, y, basePos.z - 2.5),
-            new THREE.Vector3(basePos.x + 3.2, y, basePos.z - 2.5),
-            new THREE.Vector3(basePos.x - 2.6, y, basePos.z + 2.2),
-            new THREE.Vector3(basePos.x + 2.6, y, basePos.z + 2.2),
-          ];
-        } else {
-          return [
-            basePos.clone(),
-            new THREE.Vector3(basePos.x + 3.0, y, basePos.z + 2.5),
-            new THREE.Vector3(basePos.x - 3.0, y, basePos.z + 2.5),
-            new THREE.Vector3(basePos.x + 2.5, y, basePos.z - 2.5),
-            new THREE.Vector3(basePos.x - 2.5, y, basePos.z - 2.5),
-          ];
-        }
+        return [
+          basePos.clone(),
+          new THREE.Vector3(basePos.x - 3.0, y, basePos.z - 2.0),
+          new THREE.Vector3(basePos.x + 3.0, y, basePos.z - 2.0),
+          new THREE.Vector3(basePos.x - 3.0, y, basePos.z + 2.0),
+          new THREE.Vector3(basePos.x + 3.0, y, basePos.z + 2.0),
+        ];
       };
 
-      const ctSpawnSlots = getTeamSpawnSlots(CT_SPAWN_POS, true);
-      const tSpawnSlots = getTeamSpawnSlots(T_SPAWN_POS, false);
+      const safeBotSlot = (slot: THREE.Vector3): THREE.Vector3 => {
+        if (!blockedAt(slot.x, slot.z, 0.65)) return slot.clone();
+        const found = findSafeSpawn(slot, EYE);
+        return vec(found.x, slot.y, found.z);
+      };
+
+      const ctSpawnSlots = getTeamSpawnSlots(CT_SPAWN_POS, true).map(safeBotSlot);
+      const tSpawnSlots = getTeamSpawnSlots(T_SPAWN_POS, false).map(safeBotSlot);
       const tRoles = ['LEAD_L','SUPPORT_L','MID','SUPPORT_R','LEAD_R'];
       const ctRoles = ['A_ANCHOR','MID','B_ANCHOR','FLOAT','ROTATE'];
       
@@ -1502,18 +1504,29 @@ export default function Game() {
       } else if (ts.length > 0) {
         pick(ts.slice(0,3)).hasBomb=true;
       }
-      
-      const routes=state.attackSite==='A'?routesA:routesB;
+
+      // Per-round tactical strategy variety (bots pick shuffled safe lane routes with organic offsets!)
+      const strategyRoll = Math.random();
+      const tStrategy = strategyRoll < 0.30 ? 'RUSH' : strategyRoll < 0.65 ? 'SPLIT' : 'DEFAULT';
+      const routes=(state.attackSite==='A'?routesA:routesB).slice();
+      // Shuffle route assignments so bots don't run identical positions every round
+      for (let i = routes.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [routes[i], routes[j]] = [routes[j], routes[i]];
+      }
       const ctAnchors=state.attackSite==='A'?ctAnchorsA:ctAnchorsB;
+      const isBotWall = (x: number, z: number) => blockedAt(x, z, 0.62);
       ts.forEach((bot,i)=>{
-        bot.route=(routes[i]||routes[2]).map((p:THREE.Vector3)=>{
-          const pt = p.clone();
-          pt.y = CT_SPAWN_POS.y;
-          return pt;
+        const baseRoute = routes[i % routes.length] || routes[0];
+        bot.route = baseRoute.map((p: THREE.Vector3, wi: number) => {
+          const jitterR = wi === baseRoute.length - 1 ? 1.4 : 2.1;
+          const safePt = pickSafeOpenPoint({ x: p.x, y: CT_SPAWN_POS.y, z: p.z }, jitterR, isBotWall, 10);
+          return vec(safePt.x, CT_SPAWN_POS.y, safePt.z);
         });
-        bot.routeIndex=0;
-        bot.anchor=(state.attackSite==='A'?A_SITE:B_SITE).clone();
-        bot.rushDelay=rand(0,2.2);
+        bot.routeIndex = 0;
+        bot.anchor = (state.attackSite==='A'?A_SITE:B_SITE).clone();
+        bot.strategy = tStrategy;
+        bot.rushDelay = tStrategy === 'RUSH' ? rand(0, 0.65) : (bot.role === 'LEAD_R' ? rand(2.0, 4.2) : rand(0.3, 1.9));
       });
       const cts=bots.filter(b=>b.team==='CT');
       cts.forEach((bot,i)=>{
@@ -2516,7 +2529,19 @@ export default function Game() {
         bot._quickStuckT = 0;
       }
       const forceRepath = navUpdate.repath || (bot._quickStuckT || 0) > 0.85;
-      if (forceRepath) bot._quickStuckT = 0;
+      if (forceRepath) {
+        bot._quickStuckT = 0;
+        // Pick an open perpendicular escape nudge so a stuck bot slides cleanly into open lane
+        const escape = pickSafeOpenPoint(
+          { x: bot.obj.position.x, y: bot.obj.position.y, z: bot.obj.position.z },
+          2.6,
+          (x, z) => blockedAt(x, z, 0.56),
+          12,
+        );
+        if (Math.hypot(escape.x - bot.obj.position.x, escape.z - bot.obj.position.z) > 0.6) {
+          botMoveDirect(bot, vec(escape.x, bot.obj.position.y, escape.z), dt, speed);
+        }
+      }
       
       if(goalChanged||!bot.navState.currentPath.length||now>bot.navRepathAt||forceRepath){
         bot.navGoal=target.clone();
@@ -2973,28 +2998,32 @@ export default function Game() {
         const aimAt = _vAimTarget.copy(enemy.pos);
         if (enemy.isPlayer) aimAt.y -= 0.15;
         
-        // Strafe and fight logic
+        // Smart collision-aware strafe/kite duel logic (never backs blindly into walls!)
         const toEnemy = _vSideDir.copy(enemy.pos).sub(bot.obj.position); toEnemy.y = 0;
         const dist = toEnemy.length();
+        const dirToE = toEnemy.clone().normalize();
+        const sideDir = vec(-dirToE.z, 0, dirToE.x);
+        const rawSign = Math.sin(performance.now() * 0.0042 + bot.strafeSeed) >= 0 ? 1 : -1;
+        const safeStrafeTarget = (base: THREE.Vector3, dir: THREE.Vector3, amt: number) => {
+          const c1 = base.clone().addScaledVector(dir, amt);
+          if (!blockedAt(c1.x, c1.z, 0.52)) return c1;
+          const c2 = base.clone().addScaledVector(dir, -amt);
+          if (!blockedAt(c2.x, c2.z, 0.52)) return c2;
+          return base;
+        };
         
         if (w.scoped) {
           if (dist < 12) {
-            const back = bot.obj.position.clone().sub(toEnemy.normalize().multiplyScalar(2));
-            botMoveTo(bot, back, dt, 2.8);
+            botMoveTo(bot, safeStrafeTarget(bot.obj.position, dirToE, -2.2), dt, 2.8);
           } else {
-            const side = vec(-toEnemy.z, 0, toEnemy.x).normalize().multiplyScalar(Math.sin(performance.now() * 0.0015 + bot.strafeSeed) * 1.2);
-            botMoveTo(bot, bot.obj.position.clone().add(side), dt, 1.8);
+            botMoveTo(bot, safeStrafeTarget(bot.obj.position, sideDir, rawSign * 1.4), dt, 1.8);
           }
-        } else if (dist > 20 && bot.aggression > 0.6) {
-          const side = vec(-toEnemy.z, 0, toEnemy.x).normalize().multiplyScalar(Math.sin(performance.now() * 0.0024 + bot.strafeSeed) * 1.5);
-          botMoveTo(bot, enemy.pos.clone().add(side), dt, w.moveSpeed * 0.62);
-        } else if (dist > 8) {
-          const sideDir = vec(-toEnemy.z, 0, toEnemy.x).normalize();
-          const sideAmt = Math.sin(performance.now() * 0.005 + bot.strafeSeed) * (1.6 + bot.aggression);
-          botMoveTo(bot, bot.obj.position.clone().add(sideDir.multiplyScalar(sideAmt)), dt, w.moveSpeed * 0.5);
+        } else if (dist > 20 && bot.aggression > 0.58) {
+          botMoveTo(bot, safeStrafeTarget(enemy.pos, sideDir, rawSign * 1.8), dt, w.moveSpeed * 0.62);
+        } else if (dist > 7.5) {
+          botMoveTo(bot, safeStrafeTarget(bot.obj.position, sideDir, rawSign * (1.8 + bot.aggression * 0.8)), dt, w.moveSpeed * 0.52);
         } else {
-          const back = bot.obj.position.clone().sub(toEnemy.normalize().multiplyScalar(1.2));
-          botMoveTo(bot, back, dt, w.moveSpeed * 0.45);
+          botMoveTo(bot, safeStrafeTarget(bot.obj.position, dirToE, -1.6), dt, w.moveSpeed * 0.45);
         }
         
         botShootAtTarget(bot, aimAt, dt);
@@ -3156,8 +3185,18 @@ export default function Game() {
           return;
         }
         
-        const idleOff = vec(Math.sin(performance.now() * 0.0014 + bot.strafeSeed) * 0.8, 0, Math.cos(performance.now() * 0.0009 + bot.strafeSeed) * 0.5);
-        botMoveTo(bot, bot.anchor.clone().add(idleOff), dt, w.moveSpeed * 0.45);
+        // Natural patrol drift inside safe open radius around anchor (never freezes robotically!)
+        if (!bot._patrolTarget || bot.stateT > 3.2 || bot.obj.position.distanceTo(bot._patrolTarget) < 1.2) {
+          const nextP = pickSafeOpenPoint(
+            { x: bot.anchor.x, y: CT_SPAWN_POS.y, z: bot.anchor.z },
+            3.2,
+            (x, z) => blockedAt(x, z, 0.58),
+            10,
+          );
+          bot._patrolTarget = vec(nextP.x, CT_SPAWN_POS.y, nextP.z);
+          bot.stateT = 0;
+        }
+        botMoveTo(bot, bot._patrolTarget, dt, w.moveSpeed * 0.46);
       }
     }
 
@@ -3886,7 +3925,7 @@ export default function Game() {
         }
       }
 
-      // Articulated tactical operator rig procedural animation
+      // 2-Joint Articulated Human Operator Procedural Animation (hips, torso twist, knees, elbows, head)
       const rig = entity.proceduralRig || entity.modelInstance?.proceduralRig;
       if (rig) {
         if (entity.procTime === undefined) entity.procTime = Math.random() * 10;
@@ -3895,24 +3934,44 @@ export default function Game() {
         const isMoving = speed > 0.18;
 
         if (isMoving) {
-          const strideSpeed = Math.min(speed, 6.0) * 2.8;
-          const legSwing = Math.sin(t * strideSpeed) * 0.58;
+          const strideSpeed = Math.min(speed, 6.2) * 2.75;
+          const phase = t * strideSpeed;
+          const amp = clamp(speed / 4.2, 0.35, 1.0);
+          const legSwing = Math.sin(phase) * 0.62 * amp;
+
           rig.leftLeg.rotation.x = legSwing;
           rig.rightLeg.rotation.x = -legSwing;
-          
-          rig.leftArm.rotation.x = -legSwing * 0.22 - 0.45;
-          rig.rightArm.rotation.x = legSwing * 0.15 - 0.55;
-          
-          rig.torso.position.y = Math.abs(Math.sin(t * strideSpeed)) * 0.035;
-          rig.torso.rotation.z = Math.sin(t * strideSpeed * 0.5) * 0.03;
+          // Realistic trailing knee bend during swing phase
+          if (rig.leftKnee) rig.leftKnee.rotation.x = Math.max(0, -Math.sin(phase + 0.45)) * 0.88 * amp;
+          if (rig.rightKnee) rig.rightKnee.rotation.x = Math.max(0, Math.sin(phase + 0.45)) * 0.88 * amp;
+
+          // Natural combat-ready arm swing + bent elbows holding weapon
+          rig.leftArm.rotation.x = -legSwing * 0.16 - 0.58;
+          rig.rightArm.rotation.x = legSwing * 0.12 - 0.62;
+          if (rig.leftElbow) rig.leftElbow.rotation.x = -0.78 + Math.sin(phase) * 0.12 * amp;
+          if (rig.rightElbow) rig.rightElbow.rotation.x = -0.72 - Math.sin(phase) * 0.08 * amp;
+
+          // Pelvis bounce + counter-rotating shoulders & stabilized head
+          rig.pelvis.position.y = 0.89 + Math.abs(Math.sin(phase)) * 0.042 * amp;
+          rig.torso.rotation.y = Math.sin(phase) * 0.065 * amp;
+          rig.torso.rotation.z = Math.sin(phase * 0.5) * 0.03 * amp;
+          rig.torso.rotation.x = 0.06 * amp; // slight athletic forward lean
+          rig.head.rotation.y = -rig.torso.rotation.y * 0.8;
         } else {
-          const breath = Math.sin(t * 1.8);
+          const breath = Math.sin(t * 1.75);
           rig.leftLeg.rotation.x = 0;
           rig.rightLeg.rotation.x = 0;
-          rig.leftArm.rotation.x = -0.45 + breath * 0.02;
-          rig.rightArm.rotation.x = -0.55 + breath * 0.02;
-          rig.torso.position.y = breath * 0.01;
+          if (rig.leftKnee) rig.leftKnee.rotation.x = 0.05;
+          if (rig.rightKnee) rig.rightKnee.rotation.x = 0.05;
+          rig.leftArm.rotation.x = -0.52 + breath * 0.02;
+          rig.rightArm.rotation.x = -0.58 + breath * 0.02;
+          if (rig.leftElbow) rig.leftElbow.rotation.x = -0.82 + breath * 0.025;
+          if (rig.rightElbow) rig.rightElbow.rotation.x = -0.76 + breath * 0.025;
+          rig.pelvis.position.y = 0.89 + breath * 0.006;
+          rig.torso.rotation.y = Math.sin(t * 0.65) * 0.03;
           rig.torso.rotation.z = 0;
+          rig.torso.rotation.x = breath * 0.012;
+          rig.head.rotation.y = Math.sin(t * 0.8) * 0.06;
         }
       }
 
@@ -4304,7 +4363,6 @@ export default function Game() {
             <div ref={weaponNameRef} style={{fontFamily:'var(--font-mono)',fontSize:10,fontWeight:700,letterSpacing:'.2em',color:'var(--amber)',textTransform:'uppercase'}}>KNIFE</div>
             <div style={{display:'flex',alignItems:'baseline',gap:6}}>
               <span ref={ammoPrimaryRef} style={{fontFamily:'var(--font-display)',fontSize:48,fontWeight:900,lineHeight:0.86,color:'var(--ink)',fontVariantNumeric:'tabular-nums'}}>—</span>
-              <span style={{fontFamily:'var(--font-mono)',fontSize:14,color:'var(--muted)'}}>/</span>
               <small ref={ammoReserveRef} style={{fontFamily:'var(--font-mono)',fontSize:16,fontWeight:700,color:'var(--muted)'}} />
             </div>
           </div>
